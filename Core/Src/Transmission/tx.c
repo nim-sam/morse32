@@ -3,24 +3,41 @@
 
 static uint32_t s_last_ms;
 
-void tx_init(void)
-{
+void tx_init(void) {
     HAL_GPIO_WritePin(TX_TRIG_GPIO_Port, TX_TRIG_Pin, GPIO_PIN_RESET);
     s_last_ms = HAL_GetTick();
 }
 
-void tx_send_pulse(void)
-{
+void tx_send_pulse(void) {
     /* Timestamp first so RX can compute TX->RX delay. */
     g_last_tx_trig_us = now_us();
     trig_pulse(TX_TRIG_GPIO_Port, TX_TRIG_Pin);
 }
 
-void tx_task(void)
-{
-    uint32_t now = HAL_GetTick();
-    if ((now - s_last_ms) >= TX_PERIOD_MS) {
-        s_last_ms = now;
-        tx_send_pulse();
-    }
+void tx_send_pulse_pair(US_SYMBOL_PERIOD_WIDTH width) {
+	HAL_GPIO_WritePin(TX_TRIG_GPIO_Port, TX_TRIG_Pin, GPIO_PIN_SET);
+	delay_us(width);
+	HAL_GPIO_WritePin(TX_TRIG_GPIO_Port, TX_TRIG_Pin, GPIO_PIN_RESET);
 }
+
+void tx_send_symbol(US_SYMBOL symbol) {
+	switch (symbol) {
+		case DOT:
+			tx_send_pulse_pair(DOT_WIDTH);
+		case DASH:
+			tx_send_pulse_pair(DASH_WIDTH);
+		case NEXT_CHAR:
+			tx_send_pulse_pair(NEXT_CHAR_WIDTH);
+		case SPACE_WIDTH:
+			tx_send_pulse_pair(SPACE_WIDTH);
+	}
+}
+
+// void tx_task(void)
+// {
+//     uint32_t now = HAL_GetTick();
+//     if ((now - s_last_ms) >= TX_PERIOD_MS) {
+//         s_last_ms = now;
+//         tx_send_pulse();
+//     }
+// }
