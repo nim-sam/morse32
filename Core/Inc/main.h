@@ -41,7 +41,10 @@ extern "C" {
 
 /* Exported constants --------------------------------------------------------*/
 /* USER CODE BEGIN EC */
-
+#define TX_TRIG_Pin GPIO_PIN_14
+#define TX_TRIG_GPIO_Port GPIOD
+#define RX_TRIG_Pin GPIO_PIN_0
+#define RX_TRIG_GPIO_Port GPIOB
 /* USER CODE END EC */
 
 /* Exported macro ------------------------------------------------------------*/
