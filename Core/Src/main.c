@@ -109,8 +109,8 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    tx_task();      // one burst every TX_PERIOD_MS (100 ms)
-    rx_task();      // keeps the RX module armed, logs every burst heard
+    // tx_task();      // one burst every TX_PERIOD_MS (100 ms)
+    // rx_task();      // keeps the RX module armed, logs every burst heard
   }
   /* USER CODE END 3 */
 }
