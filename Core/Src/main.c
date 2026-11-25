@@ -24,6 +24,8 @@
 #include "Transmission/common.h"
 #include "Transmission/tx.h"
 #include "Transmission/rx.h"
+#include <stdbool.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -33,6 +35,13 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* A decode belongs to a sent symbol if it arrives within this long after
+ * the symbol's end pulse (flight time + processing are a few ms). */
+#define TX_MATCH_US          20000U
+/* A sent symbol with no decode after this long is reported as lost.
+ * Must stay below DOT_WIDTH so results print one symbol behind at most. */
+#define TX_RESULT_TIMEOUT_US 100000U
+#define TX_PENDING_LEN       8U
 
 /* USER CODE END PD */
 
@@ -47,6 +56,10 @@ TIM_HandleTypeDef htim2;
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+/* Symbols sent but not yet matched to a decode, oldest first. */
+typedef struct { US_SYMBOL sym; uint32_t end_us; } tx_pending_t;
+static tx_pending_t s_pending[TX_PENDING_LEN];
+static uint8_t s_pend_head, s_pend_count;
 
 /* USER CODE END PV */
 
@@ -61,6 +74,95 @@ static void MX_USART1_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static const char *sym_name(US_SYMBOL s)
+{
+  switch (s) {
+    case DOT:       return "DOT";
+    case DASH:      return "DASH";
+    case NEXT_CHAR: return "NEXT_CHAR";
+    case SPACE:     return "SPACE";
+    default:        return "?";
+  }
+}
+
+/* One line per symbol: what was sent, what was decoded, and the measured
+ * period. tx == NULL means a decode arrived with nothing sent. rx == NULL
+ * means the sent symbol was never decoded (lost). */
+static void log_result(const char *tx, const rx_decoded_t *rx)
+{
+  if (rx == NULL) {
+    log_printf("TX: %-9s  RX: ---------  LOST\r\n", tx);
+    return;
+  }
+  const char *rx_name = sym_name(rx->symbol);
+  bool mismatch = (tx == NULL) || (strcmp(tx, rx_name) != 0);
+  log_printf("TX: %-9s  RX: %-9s  width: %lu.%03lu ms%s\r\n",
+             tx ? tx : "---------", rx_name,
+             (unsigned long)(rx->width_us / 1000U),
+             (unsigned long)(rx->width_us % 1000U),
+             mismatch ? "  MISMATCH" : "");
+}
+
+static const tx_pending_t *pending_oldest(void)
+{
+  return s_pend_count ? &s_pending[s_pend_head] : NULL;
+}
+
+static void pending_pop(void)
+{
+  s_pend_head = (uint8_t)((s_pend_head + 1U) % TX_PENDING_LEN);
+  s_pend_count--;
+}
+
+static void pending_push(US_SYMBOL sym, uint32_t end_us)
+{
+  if (s_pend_count == TX_PENDING_LEN) {          /* full: oldest is lost */
+    log_result(sym_name(pending_oldest()->sym), NULL);
+    pending_pop();
+  }
+  uint8_t i = (uint8_t)((s_pend_head + s_pend_count) % TX_PENDING_LEN);
+  s_pending[i].sym = sym;
+  s_pending[i].end_us = end_us;
+  s_pend_count++;
+}
+
+/* Print one line per sent symbol, in order. Decodes are matched to sent
+ * symbols by time, so a lost symbol cannot shift the ones after it. */
+static void report_results(void)
+{
+  const tx_pending_t *p;
+  rx_decoded_t d;
+
+  while (rx_get_decoded(&d)) {
+    /* Anything sent well before this decode was never received. */
+    while ((p = pending_oldest()) != NULL &&
+           (int32_t)(d.end_us - p->end_us) > (int32_t)TX_MATCH_US) {
+      log_result(sym_name(p->sym), NULL);
+      pending_pop();
+    }
+    p = pending_oldest();
+    if (p != NULL && (int32_t)(d.end_us - p->end_us) >= 0) {
+      log_result(sym_name(p->sym), &d);
+      pending_pop();
+    } else {
+      log_result(NULL, &d);                      /* nothing was sent */
+    }
+  }
+
+  while ((p = pending_oldest()) != NULL &&
+         (uint32_t)(now_us() - p->end_us) > TX_RESULT_TIMEOUT_US) {
+    log_result(sym_name(p->sym), NULL);
+    pending_pop();
+  }
+
+  static uint32_t seen_violations;
+  uint32_t v = tx_violation_count();
+  if (v != seen_violations) {
+    log_printf("TX: timing violation x%lu, chain restarted\r\n",
+               (unsigned long)(v - seen_violations));
+    seen_violations = v;
+  }
+}
 
 /* USER CODE END 0 */
 
@@ -99,7 +201,6 @@ int main(void)
   common_init();      // DWT cycle counter for delay_us()
   rx_init();          // starts TIM2 input capture (must come before tx_init)
   tx_init();
-  log_printf("morse32 pulse test started\r\n");
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -112,45 +213,21 @@ int main(void)
     // Process background receiver tasks and timeout recovery
     rx_listening_task();
 
-    // Check if a symbol was decoded and print to UART
-    // US_SYMBOL received_sym;
-    // if (rx_get_symbol(&received_sym)) {
-    //   switch (received_sym) {
-    //     case DOT:
-    //       log_printf("[RX] Decoded: DOT (.)\r\n");
-    //       break;
-    //     case DASH:
-    //       log_printf("[RX] Decoded: DASH (-)\r\n");
-    //       break;
-    //     case NEXT_CHAR:
-    //       log_printf("[RX] Decoded: NEXT_CHAR\r\n");
-    //       break;
-    //     case SPACE:
-    //       log_printf("[RX] Decoded: SPACE\r\n");
-    //       break;
-    //     default:
-    //       log_printf("[RX] Decoded: Unknown (%d)\r\n", (int)received_sym);
-    //       break;
-    //   }
-    // }
+    // Print queued receiver debug events (empty unless RX_DEBUG > 0)
+    rx_debug_flush();
 
-    // Periodically transmit a test sequence of symbols from TX
-    static uint32_t last_tx_ms = 0;
+    // Print one result line per sent symbol (and any timing violation)
+    report_results();
+
+    // Transmit the test sequence back to back at the maximum rate.
+    // tx_send_symbol() blocks until the symbol's end pulse and keeps RX
+    // serviced; everything above must take less than DOT_WIDTH.
     static uint8_t tx_step = 0;
     static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
 
-    if ((HAL_GetTick() - last_tx_ms) >= 1500) {
-      last_tx_ms = HAL_GetTick();
-
-      US_SYMBOL to_send = test_sequence[tx_step];
-      tx_step = (tx_step + 1) % (sizeof(test_sequence) / sizeof(test_sequence[0]));
-
-      const char *name = (to_send == DOT) ? "DOT" :
-                         (to_send == DASH) ? "DASH" :
-                         (to_send == NEXT_CHAR) ? "NEXT_CHAR" : "SPACE";
-      log_printf("[TX] Transmitting symbol: %s (%d)\r\n", name, (int)to_send);
-      tx_send_symbol(to_send);
-    }
+    US_SYMBOL to_send = test_sequence[tx_step];
+    tx_step = (tx_step + 1) % (sizeof(test_sequence) / sizeof(test_sequence[0]));
+    pending_push(to_send, tx_send_symbol(to_send));
   }
   /* USER CODE END 3 */
 }
@@ -258,6 +335,13 @@ static void MX_TIM2_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM2_Init 2 */
+  /* Echo input filter: 8 samples at fDTS/32 (~2 us at 120 MHz). Rejects
+   * spikes without changing pulse widths. Set here so CubeMX regen keeps it. */
+  sConfigIC.ICFilter = 0xF;
+  if (HAL_TIM_IC_ConfigChannel(&htim2, &sConfigIC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
 
   /* USER CODE END TIM2_Init 2 */
 

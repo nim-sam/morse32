@@ -13,14 +13,34 @@ extern TIM_HandleTypeDef  htim2;
 #define TRIG_PULSE_US 12U
 #endif
 
-// Encoding morse code symboles (dot, dash, space, next char) into
-// trig pulse period widths
+/* Chained interval encoding: every TX pulse ends one symbol and starts the
+ * next, so a symbol is the period (ms) between two consecutive pulses.
+ * A gap longer than the largest symbol means "idle, resync". */
 typedef uint32_t US_SYMBOL_PERIOD_WIDTH;
 
-#define DOT_WIDTH 		(US_SYMBOL_PERIOD_WIDTH) 60U
-#define DASH_WIDTH 		(US_SYMBOL_PERIOD_WIDTH) 100U
-#define NEXT_CHAR_WIDTH (US_SYMBOL_PERIOD_WIDTH) 140U
-#define SPACE_WIDTH 	(US_SYMBOL_PERIOD_WIDTH) 180U
+// Acceptable range of error around each period width mapped symbol
+#define US_SYMBOL_TOLERANCE 3U
+
+/* The TX HC-SR04 has its receiver removed, so after every Trig it sits in its
+ * full no-echo window (~135.6 ms measured) and ignores further triggers.
+ * This is the hard floor on any symbol period. */
+#define TX_BUSY_MS          136U
+#define TX_BUSY_MARGIN_MS   10U
+
+/* Spacing between symbol periods. Accepted windows are +/-TOLERANCE, so
+ * this keeps a dead band between neighbours (measured jitter ~0.1 ms). */
+#define SYMBOL_STEP_MS      10U
+
+#define DOT_WIDTH       ((US_SYMBOL_PERIOD_WIDTH) 150U)
+#define DASH_WIDTH      ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 1U * SYMBOL_STEP_MS))
+#define NEXT_CHAR_WIDTH ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 2U * SYMBOL_STEP_MS))
+#define SPACE_WIDTH     ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 3U * SYMBOL_STEP_MS))
+
+/* Timing rules, checked at build time so a bad width cannot be flashed. */
+_Static_assert(DOT_WIDTH >= TX_BUSY_MS + TX_BUSY_MARGIN_MS,
+               "shortest symbol is inside the TX module busy window");
+_Static_assert(SYMBOL_STEP_MS >= 2U * US_SYMBOL_TOLERANCE + 2U,
+               "symbol windows overlap: increase SYMBOL_STEP_MS or lower tolerance");
 
 // Symbol marcos
 typedef char US_SYMBOL;
@@ -30,12 +50,13 @@ typedef char US_SYMBOL;
 #define NEXT_CHAR 	(US_SYMBOL) 2
 #define SPACE 		(US_SYMBOL) 3
 
-// Acceptable range of error around each period width mapped symbol
-#define US_SYMBOL_TOLERANCE 3U
-
 /* Timestamp (in us, TIM2 clock) of the most recent TX trigger.
  * Written by tx.c, read by rx.c to estimate TX->RX flight time. */
 extern volatile uint32_t g_last_tx_trig_us;
+
+/* Incremented on every TX trigger. Lets rx.c check that a detection was
+ * caused by a real TX pulse (self-test only: TX and RX on the same MCU). */
+extern volatile uint32_t g_tx_trig_count;
 
 // Call once at startup, before anything else in this module.
 void common_init(void);

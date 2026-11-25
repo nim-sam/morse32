@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 volatile uint32_t g_last_tx_trig_us = 0;
+volatile uint32_t g_tx_trig_count = 0;
 
 void common_init(void) {
     /* Enable the DWT cycle counter used by delay_us(). */

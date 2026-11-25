@@ -4,9 +4,18 @@
 #include "common.h"
 #include <stdint.h>
 
-// Intervals between different transmitted morse signals
-#ifndef TX_PERIOD_MS
-#define TX_PERIOD_MS 100U
+/* Gap that breaks the chain. Longer than the largest accepted symbol gap, so
+ * the receiver treats the next pulse as a fresh start instead of a symbol. */
+#ifndef TX_CHAIN_BREAK_MS
+#define TX_CHAIN_BREAK_MS (SPACE_WIDTH + US_SYMBOL_TOLERANCE + 30U)
+#endif
+_Static_assert(TX_CHAIN_BREAK_MS > TX_BUSY_MS, "chain break shorter than TX busy window");
+
+/* tx_send_symbol() must be called at least this long before the symbol's
+ * end pulse is due, or the chain is broken and restarted (a timing
+ * violation, counted by tx_violation_count()). */
+#ifndef TX_LATE_MARGIN_US
+#define TX_LATE_MARGIN_US 500U
 #endif
 
 // Put the TX Trig pin in its idle (low) state
@@ -16,15 +25,15 @@ void tx_init(void);
 // Fire one 40 kHz burst right now (one Trig pulse)
 void tx_send_pulse(void);
 
-// Sends two consecutive pulses with a period width of <width>
-void tx_send_pulse_pair(US_SYMBOL_PERIOD_WIDTH width);
+/* Sends one symbol as the period since the previous pulse. If the chain is
+ * idle (or the call came too late to keep it), a start pulse is sent first.
+ * Blocks while servicing RX until the symbol's end pulse has fired, and
+ * returns that pulse's timestamp (now_us() units).
+ * For the maximum rate, call it again right after it returns: anything
+ * done in between must take less than DOT_WIDTH. */
+uint32_t tx_send_symbol(US_SYMBOL symbol);
 
-// Encodes and sends symbol via period width between two consecutive
-// trig pulses
-void tx_send_symbol(US_SYMBOL symbol);
-
-/* Non-blocking: call every main-loop iteration. Sends a pulse every
- * TX_PERIOD_MS. */
-// void tx_task(void);
+/* Number of times a call came too late and the chain had to restart. */
+uint32_t tx_violation_count(void);
 
 #endif /* TX_H */
