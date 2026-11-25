@@ -113,26 +113,26 @@ int main(void)
     rx_listening_task();
 
     // Check if a symbol was decoded and print to UART
-    US_SYMBOL received_sym;
-    if (rx_get_symbol(&received_sym)) {
-      switch (received_sym) {
-        case DOT:
-          log_printf("[RX] Decoded: DOT (.)\r\n");
-          break;
-        case DASH:
-          log_printf("[RX] Decoded: DASH (-)\r\n");
-          break;
-        case NEXT_CHAR:
-          log_printf("[RX] Decoded: NEXT_CHAR\r\n");
-          break;
-        case SPACE:
-          log_printf("[RX] Decoded: SPACE\r\n");
-          break;
-        default:
-          log_printf("[RX] Decoded: Unknown (%d)\r\n", (int)received_sym);
-          break;
-      }
-    }
+    // US_SYMBOL received_sym;
+    // if (rx_get_symbol(&received_sym)) {
+    //   switch (received_sym) {
+    //     case DOT:
+    //       log_printf("[RX] Decoded: DOT (.)\r\n");
+    //       break;
+    //     case DASH:
+    //       log_printf("[RX] Decoded: DASH (-)\r\n");
+    //       break;
+    //     case NEXT_CHAR:
+    //       log_printf("[RX] Decoded: NEXT_CHAR\r\n");
+    //       break;
+    //     case SPACE:
+    //       log_printf("[RX] Decoded: SPACE\r\n");
+    //       break;
+    //     default:
+    //       log_printf("[RX] Decoded: Unknown (%d)\r\n", (int)received_sym);
+    //       break;
+    //   }
+    // }
 
     // Periodically transmit a test sequence of symbols from TX
     static uint32_t last_tx_ms = 0;
@@ -324,22 +324,23 @@ static void MX_GPIO_Init(void)
   /* USER CODE END MX_GPIO_Init_1 */
 
   /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOC_CLK_ENABLE();
   __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
 
-  /*Configure GPIO pin : PB0 */
+  /*Configure GPIO pin : PC0 */
   GPIO_InitStruct.Pin = GPIO_PIN_0;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
   /*Configure GPIO pin : PD14 */
   GPIO_InitStruct.Pin = GPIO_PIN_14;
