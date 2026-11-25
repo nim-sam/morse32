@@ -60,6 +60,9 @@ Core/Src/syscalls.c \
 Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_spi.c \
 Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_spi_ex.c
 
+# Bluetooth (BLE output) sources, kept outside the generated list
+C_SOURCES += $(wildcard Core/Src/Bluetooth/*.c)
+
 # ASM sources
 ASM_SOURCES =  \
 startup_stm32l4s5xx.s

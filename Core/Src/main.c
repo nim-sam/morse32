@@ -21,7 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "Bluetooth/ble_morse.h"
+#include "Bluetooth/bluenrg_ms.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -43,7 +44,10 @@
 SPI_HandleTypeDef hspi3;
 
 /* USER CODE BEGIN PV */
-
+/* BLE bring-up test (temporary): blue button sends A, B, C, ... */
+static volatile char test_letter = 'A';
+static volatile uint32_t last_press_ms;
+static int ble_init_status;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -90,7 +94,7 @@ int main(void)
   MX_GPIO_Init();
   MX_SPI3_Init();
   /* USER CODE BEGIN 2 */
-
+  ble_init_status = BLE_Morse_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -100,6 +104,22 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    if (ble_init_status != 0) {
+      /* BLE init failed: fast blink LED1. Check ble_init_status and
+         ble_morse_last_error in the debugger. */
+      HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
+      HAL_Delay(100);
+      continue;
+    }
+
+    BLE_Morse_Process();
+
+    /* LED1: slow blink = advertising, solid = phone connected */
+    if (BLE_Morse_IsConnected())
+      HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_SET);
+    else
+      HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,
+                        (HAL_GetTick() / 500) & 1 ? GPIO_PIN_SET : GPIO_PIN_RESET);
   }
   /* USER CODE END 3 */
 }
@@ -281,7 +301,22 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  if (GPIO_Pin == BLE_IRQ_Pin) {
+    BNRG_IrqCallback();
+    return;
+  }
+  if (GPIO_Pin == USER_BUTTON_Pin) {
+    /* Test only: stands in for the decoder, called from an ISR on purpose */
+    uint32_t now = HAL_GetTick();
+    if (now - last_press_ms < 200) return;  /* debounce */
+    last_press_ms = now;
+    BLE_Morse_SendLetter(test_letter);
+    test_letter = (test_letter == 'Z') ? 'A' : (char)(test_letter + 1);
+    HAL_GPIO_TogglePin(LED2_GPIO_Port, LED2_Pin);
+  }
+}
 /* USER CODE END 4 */
 
 /**
