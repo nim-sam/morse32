@@ -1,18 +1,8 @@
 #include "Transmission/rx.h"
 #include "Transmission/common.h"
+#include"main.h"
 #include <stdbool.h>
 #include <stddef.h>
-
-/* Echo is PA15 (TIM2_CH1). Fallback definitions if CubeMX labels are missing. */
-#ifndef ECHO_RX_Pin
-#define ECHO_RX_GPIO_Port GPIOA
-#define ECHO_RX_Pin       GPIO_PIN_15
-#endif
-
-/* Minimum time between triggers of the RX module (datasheet: ~60 ms). */
-#ifndef RX_MIN_CYCLE_MS
-#define RX_MIN_CYCLE_MS 60U
-#endif
 
 /* Echo pulses shorter than this are glitches, not heard bursts. */
 #ifndef RX_MIN_VALID_US
