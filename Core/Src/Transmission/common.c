@@ -4,6 +4,16 @@
 
 volatile uint32_t g_last_tx_trig_us = 0;
 
+US_SYMBOL_PERIOD_WIDTH us_symbol_width_ms(US_SYMBOL symbol) {
+    switch (symbol) {
+        case DOT:       return DOT_WIDTH;
+        case DASH:      return DASH_WIDTH;
+        case NEXT_CHAR: return NEXT_CHAR_WIDTH;
+        case SPACE:     return SPACE_WIDTH;
+        default:        return 0U;
+    }
+}
+
 void common_init(void) {
     /* Enable the DWT cycle counter used by delay_us(). */
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;

@@ -30,12 +30,11 @@ typedef char US_SYMBOL;
 #define NEXT_CHAR 	(US_SYMBOL) 2
 #define SPACE 		(US_SYMBOL) 3
 
-// Acceptable range of error around each period width mapped symbol
-#define US_SYMBOL_TOLERANCE 3U
-
-/* Timestamp (in us, TIM2 clock) of the most recent TX trigger.
- * Written by tx.c, read by rx.c to estimate TX->RX flight time. */
+/* Timestamp (in us, TIM2 clock) of the most recent TX trigger. */
 extern volatile uint32_t g_last_tx_trig_us;
+
+/* Encoded gap (in ms) for a symbol, or 0 for an unknown symbol. */
+US_SYMBOL_PERIOD_WIDTH us_symbol_width_ms(US_SYMBOL symbol);
 
 // Call once at startup, before anything else in this module.
 void common_init(void);

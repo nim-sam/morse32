@@ -24,6 +24,9 @@
 #include "Transmission/common.h"
 #include "Transmission/tx.h"
 #include "Transmission/rx.h"
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -33,7 +36,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define LOG_COL_WIDTH 14U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -61,6 +64,46 @@ static void MX_USART1_UART_Init(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static const char *symbol_name(US_SYMBOL symbol) {
+  switch (symbol) {
+    case DOT:       return "DOT";
+    case DASH:      return "DASH";
+    case NEXT_CHAR: return "NEXT_CHAR";
+    case SPACE:     return "SPACE";
+    default:        return "UNKNOWN";
+  }
+}
+
+static void log_row(const char *tx, const char *rx, const char *result) {
+  char tx_cell[LOG_COL_WIDTH];
+  char rx_cell[LOG_COL_WIDTH];
+  size_t tx_len = strlen(tx);
+  size_t rx_len = strlen(rx);
+
+  if (tx_len > sizeof(tx_cell) - 1U) tx_len = sizeof(tx_cell) - 1U;
+  if (rx_len > sizeof(rx_cell) - 1U) rx_len = sizeof(rx_cell) - 1U;
+
+  memcpy(tx_cell, tx, tx_len);
+  memcpy(rx_cell, rx, rx_len);
+  while (tx_len < sizeof(tx_cell) - 1U) tx_cell[tx_len++] = ' ';
+  while (rx_len < sizeof(rx_cell) - 1U) rx_cell[rx_len++] = ' ';
+  tx_cell[sizeof(tx_cell) - 1U] = '\0';
+  rx_cell[sizeof(rx_cell) - 1U] = '\0';
+
+  log_printf("[TEST] %s%s%s\r\n", tx_cell, rx_cell, result);
+}
+
+static void log_symbol_row(US_SYMBOL sent, US_SYMBOL received) {
+  char tx_label[24];
+  char rx_label[24];
+
+  snprintf(tx_label, sizeof tx_label, "%s(%d)",
+           symbol_name(sent), (int)sent);
+  snprintf(rx_label, sizeof rx_label, "%s(%d)",
+           symbol_name(received), (int)received);
+
+  log_row(tx_label, rx_label, received == sent ? "PASS" : "FAIL");
+}
 
 /* USER CODE END 0 */
 
@@ -99,7 +142,7 @@ int main(void)
   common_init();      // DWT cycle counter for delay_us()
   rx_init();          // starts TIM2 input capture (must come before tx_init)
   tx_init();
-  log_printf("morse32 pulse test started\r\n");
+  log_row("TX", "RX", "RESULT");
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -112,44 +155,28 @@ int main(void)
     // Process background receiver tasks and timeout recovery
     rx_listening_task();
 
-    // Check if a symbol was decoded and print to UART
+    static US_SYMBOL last_sent = DOT;
+    static bool have_sent = false;
+
+    // Report the sent symbol, the decoded symbol and the result on one line
     US_SYMBOL received_sym;
-    if (rx_get_symbol(&received_sym)) {
-      switch (received_sym) {
-        case DOT:
-          log_printf("[RX] Decoded: DOT (.)\r\n");
-          break;
-        case DASH:
-          log_printf("[RX] Decoded: DASH (-)\r\n");
-          break;
-        case NEXT_CHAR:
-          log_printf("[RX] Decoded: NEXT_CHAR\r\n");
-          break;
-        case SPACE:
-          log_printf("[RX] Decoded: SPACE\r\n");
-          break;
-        default:
-          log_printf("[RX] Decoded: Unknown (%d)\r\n", (int)received_sym);
-          break;
-      }
+    if (rx_get_symbol(&received_sym) && have_sent) {
+      log_symbol_row(last_sent, received_sym);
     }
 
     // Periodically transmit a test sequence of symbols from TX
     static uint32_t last_tx_ms = 0;
     static uint8_t tx_step = 0;
-    static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
+    static const US_SYMBOL test_sequence[] = { DOT, DASH, DASH, DOT, DOT, DASH, DOT};
 
     if ((HAL_GetTick() - last_tx_ms) >= 1500) {
       last_tx_ms = HAL_GetTick();
 
-      US_SYMBOL to_send = test_sequence[tx_step];
+      last_sent = test_sequence[tx_step];
+      have_sent = true;
       tx_step = (tx_step + 1) % (sizeof(test_sequence) / sizeof(test_sequence[0]));
 
-      const char *name = (to_send == DOT) ? "DOT" :
-                         (to_send == DASH) ? "DASH" :
-                         (to_send == NEXT_CHAR) ? "NEXT_CHAR" : "SPACE";
-      log_printf("[TX] Transmitting symbol: %s (%d)\r\n", name, (int)to_send);
-      tx_send_symbol(to_send);
+      tx_send_symbol(last_sent);
     }
   }
   /* USER CODE END 3 */
