@@ -31,7 +31,10 @@ typedef uint32_t US_SYMBOL_PERIOD_WIDTH;
  * this keeps a dead band between neighbours (measured jitter ~0.1 ms). */
 #define SYMBOL_STEP_MS      10U
 
-#define DOT_WIDTH       ((US_SYMBOL_PERIOD_WIDTH) 150U)
+/* 165, not 150: on hardware a 150 ms DOT landed in the RX module's blind
+ * zone (~139-153 ms after the previous burst, see RX_BLIND_END_MS in rx.c)
+ * and was detected late or lost. */
+#define DOT_WIDTH       ((US_SYMBOL_PERIOD_WIDTH) 165U)
 #define DASH_WIDTH      ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 1U * SYMBOL_STEP_MS))
 #define NEXT_CHAR_WIDTH ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 2U * SYMBOL_STEP_MS))
 #define SPACE_WIDTH     ((US_SYMBOL_PERIOD_WIDTH) (DOT_WIDTH + 3U * SYMBOL_STEP_MS))

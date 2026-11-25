@@ -29,13 +29,22 @@ void tx_send_pulse(void) {
     (void)fire();
 }
 
+/* Default wait hook: do nothing (bare-metal busy-wait). An RTOS build
+ * overrides it to sleep while plenty of time is left; see tx.h. */
+__attribute__((weak)) void tx_wait_hook(uint32_t remaining_us)
+{
+    (void)remaining_us;
+}
+
 /* Wait until now_us() reaches target while keeping the RX side serviced.
  * rx_listening_task() must NOT print or block here, or the pulse slips.
  * Only use for targets less than ~35 min ahead. */
 static void wait_until_us(uint32_t target)
 {
-    while ((int32_t)(now_us() - target) < 0) {
+    int32_t remaining;
+    while ((remaining = (int32_t)(target - now_us())) > 0) {
         rx_listening_task();
+        tx_wait_hook((uint32_t)remaining);
     }
 }
 

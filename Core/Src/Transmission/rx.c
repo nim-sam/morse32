@@ -105,7 +105,7 @@
  * 2: level 1, plus "glitch", "timeout" (no burst, at most 1/s) and the boot
  *    calibration result line.
  * Each printed line costs ~5 ms of UART time in the main loop. In a noisy
- * stretch that can exceed the 150 ms TX budget and cause timing violations
+ * stretch that can exceed the 165 ms TX budget and cause timing violations
  * that come from the logging, not the link. */
 #ifndef RX_DEBUG
 #define RX_DEBUG 0
@@ -119,8 +119,9 @@
  * mistaken for a received burst.
  *
  * RX_CALIB_SAMPLES (5)
- *   Number of windows measured. The median is used, so up to two stray
- *   bursts during boot can't spoil the result. Boot takes ~5 x 136 ms.
+ *   Number of windows measured, after waiting for Echo to be quiet. Windows
+ *   shorter than RX_CALIB_MIN_TIMEOUT_US are discarded; the median of the
+ *   rest is used if at least 3 are valid. Boot takes ~1 s.
  * RX_CALIB_MIN_TIMEOUT_US (5000 us)
  *   Sanity floor. A median below this means the windows were closed by
  *   noise, not by the timeout, so calibration failed: RX falls back to
@@ -136,34 +137,46 @@
 
 /* --- Symbol decoding limits (derived from common.h, don't edit here) ---- */
 
-/* GAP_MIN_US (147 000 us) = shortest symbol - tolerance (DOT, 150 - 3 ms).
+/* GAP_MIN_US (162 000 us) = shortest symbol - tolerance (DOT, 165 - 3 ms).
  *   A gap shorter than this can't end any symbol, so it's a "dup".
- * GAP_MAX_US (183 000 us) = longest symbol + tolerance (SPACE, 180 + 3 ms).
+ * GAP_MAX_US (198 000 us) = longest symbol + tolerance (SPACE, 195 + 3 ms).
  *   A longer gap can't be a symbol: the chain was broken (lost pulse, TX
  *   idle or a timing-violation restart), so the decoder resyncs. */
 #define GAP_MIN_US ((DOT_WIDTH - US_SYMBOL_TOLERANCE) * 1000U)
 #define GAP_MAX_US ((SPACE_WIDTH + US_SYMBOL_TOLERANCE) * 1000U)
 
-/* RX_WINDOW_NOMINAL_MS (137 ms)
- * When nothing arrives, the RX module's listening windows chain back to back:
- * ~1.5 ms re-arm gap + ~135.6 ms window. So the module is deaf at roughly
- * 137 ms and 274 ms after a detection. A symbol whose end burst lands there
- * is lost. The asserts below make the build fail if any accepted period
- * (+/- tolerance, +/- 3 ms of slack) overlaps one of those gaps. If you
- * change the RX module, update this to its measured timeout + ~1.5 ms. */
-#define RX_WINDOW_NOMINAL_MS 137U
-_Static_assert(DOT_WIDTH - US_SYMBOL_TOLERANCE > RX_WINDOW_NOMINAL_MS + 3U,
-               "shortest symbol can land in the RX re-arm gap");
-_Static_assert(SPACE_WIDTH + US_SYMBOL_TOLERANCE < 2U * RX_WINDOW_NOMINAL_MS - 3U,
-               "longest symbol can land in the second RX re-arm gap");
+/* RX blind zones (measured on hardware with RX_DEBUG=1)
+ * After a detection, if nothing else arrives the RX module's windows chain:
+ *   re-arm delay (RX_REARM_DELAY_US, 1 ms) + Trig->Echo rise (~3.5 ms)
+ *   + no-signal window (~134.6-135.6 ms, calibrated at boot)
+ *   + re-arm + rise again, so the next window opens ~143.7 ms after the
+ *   detection. The module also can't register a burst in roughly the first
+ *   9 ms of a window. So bursts arriving ~139-153 ms after the previous one
+ *   are detected late (seen as 153.6 ms) or lost.
+ * The constants below model that with some headroom. The asserts make the
+ * build fail if any accepted period (+/- tolerance, +3 ms slack) can land in
+ * the first blind zone or reach the second one (one window later).
+ * If you change the RX module, re-measure: run with RX_DEBUG=1 and look at
+ * a SYM event; window rise time after the previous burst = gap - echo. */
+#define RX_NO_ECHO_MAX_MS     136U   /* longest calibrated no-signal window */
+#define RX_TRIG_TO_RISE_MS    4U     /* measured ~3.5 ms                    */
+#define RX_BLANKING_MS        9U     /* window start that can't hear bursts */
+#define RX_REARM_CYCLE_MS     (1U + RX_TRIG_TO_RISE_MS)
+#define RX_BLIND_START_MS     (RX_REARM_CYCLE_MS + RX_NO_ECHO_MAX_MS - 2U)
+#define RX_BLIND_END_MS       (2U * RX_REARM_CYCLE_MS + RX_NO_ECHO_MAX_MS + RX_BLANKING_MS)
+_Static_assert(DOT_WIDTH - US_SYMBOL_TOLERANCE > RX_BLIND_END_MS + 3U,
+               "shortest symbol can land in the RX blind zone after a window timeout");
+_Static_assert(SPACE_WIDTH + US_SYMBOL_TOLERANCE + 3U <
+               RX_BLIND_START_MS + RX_REARM_CYCLE_MS + RX_NO_ECHO_MAX_MS - 2U,
+               "longest symbol can reach the second RX blind zone");
 /* The TX chain-break gap (tx.h) must never decode as a symbol. */
 _Static_assert(TX_CHAIN_BREAK_MS * 1000U > GAP_MAX_US, "chain break could decode as a symbol");
 
-/* ANCHOR_EXPIRE_US (203 000 us) = GAP_MAX_US + 20 ms
+/* ANCHOR_EXPIRE_US (218 000 us) = GAP_MAX_US + 20 ms
  * Once this long has passed since the anchor burst, no burst can complete a
  * symbol with it anymore, so the anchor is dropped ("expire"). The 20 ms
  * slack lets a burst captured while the main loop was busy still be paired
- * first. It must stay below TX_CHAIN_BREAK_MS (213 ms), so the anchor is
+ * first. It must stay below TX_CHAIN_BREAK_MS (228 ms), so the anchor is
  * already cleared when TX restarts the chain. */
 #define ANCHOR_EXPIRE_US (GAP_MAX_US + 20000U)
 _Static_assert(ANCHOR_EXPIRE_US < TX_CHAIN_BREAK_MS * 1000U,
@@ -295,31 +308,52 @@ static uint32_t measure_no_echo_window(void)
 /* With TX silent, every Echo window ends at the module's internal no-signal
  * timeout. Take the median of several windows (rejects a couple of stray
  * bursts) and treat anything shorter, minus a margin, as a burst heard. */
+/* The RX module is not reset with the MCU. After a reset mid-transfer it can
+ * still be inside an old Echo window, which corrupts the first measurements.
+ * Wait until Echo has been low for RX_CALIB_QUIET_MS (max RX_CALIB_SETTLE_MS). */
+#define RX_CALIB_QUIET_MS   150U
+#define RX_CALIB_SETTLE_MS  1000U
+static void wait_echo_quiet(void)
+{
+    uint32_t start = HAL_GetTick();
+    uint32_t quiet_since = start;
+    while ((HAL_GetTick() - start) < RX_CALIB_SETTLE_MS) {
+        if (echo_high()) quiet_since = HAL_GetTick();
+        else if ((HAL_GetTick() - quiet_since) >= RX_CALIB_QUIET_MS) return;
+    }
+}
+
 static void rx_calibrate(void)
 {
     uint32_t w[RX_CALIB_SAMPLES];
+    uint8_t  n = 0;
 
+    wait_echo_quiet();
+
+    /* Keep only plausible windows (a reset or stray burst can give tiny or
+     * zero widths) and take the median of those. */
     for (uint8_t i = 0; i < RX_CALIB_SAMPLES; i++) {
         uint32_t v = measure_no_echo_window();
-        uint8_t j = i;
+        if (v < RX_CALIB_MIN_TIMEOUT_US) continue;
+        uint8_t j = n++;
         while (j > 0 && w[j - 1] > v) { w[j] = w[j - 1]; j--; }   /* insertion sort */
         w[j] = v;
     }
 
-    uint32_t median = w[RX_CALIB_SAMPLES / 2U];
+    uint32_t median = (n > RX_CALIB_SAMPLES / 2U) ? w[n / 2U] : 0U;   /* need a majority */
 
     if (median >= RX_CALIB_MIN_TIMEOUT_US) {
         s_no_echo_us = median - RX_TIMEOUT_MARGIN_US;
 #if RX_DEBUG
         log_printf("[RX] no-echo timeout %lu us (min %lu, max %lu), width threshold %lu us\r\n",
                    (unsigned long)median, (unsigned long)w[0],
-                   (unsigned long)w[RX_CALIB_SAMPLES - 1U], (unsigned long)s_no_echo_us);
+                   (unsigned long)w[n - 1U], (unsigned long)s_no_echo_us);
 #endif
     } else {
         s_no_echo_us = RX_NO_ECHO_THRESHOLD_US;
-        log_printf("[RX] !!! no-echo calibration FAILED (median %lu us): noise on the RX "
-                   "line at boot? Using default threshold %lu us\r\n",
-                   (unsigned long)median, (unsigned long)s_no_echo_us);
+        log_printf("[RX] !!! no-echo calibration FAILED (%u of %u windows valid): noise on "
+                   "the RX line at boot? Using default threshold %lu us\r\n",
+                   (unsigned)n, (unsigned)RX_CALIB_SAMPLES, (unsigned long)s_no_echo_us);
     }
 }
 

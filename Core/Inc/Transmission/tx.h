@@ -36,4 +36,12 @@ uint32_t tx_send_symbol(US_SYMBOL symbol);
 /* Number of times a call came too late and the chain had to restart. */
 uint32_t tx_violation_count(void);
 
+/* Called repeatedly while tx_send_symbol() waits for a pulse deadline, with
+ * the time left. The default (weak) version does nothing, so the wait is a
+ * pure busy-wait. Under an RTOS, override it to sleep while remaining_us is
+ * large, so other tasks can run, and return without sleeping near the
+ * deadline so the pulse stays exact. RX edge timestamps come from the TIM2
+ * interrupt, so sleeping does not change measured widths. */
+void tx_wait_hook(uint32_t remaining_us);
+
 #endif /* TX_H */
