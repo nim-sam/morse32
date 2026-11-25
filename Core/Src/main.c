@@ -18,14 +18,39 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "cmsis_os.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "Encoder/encoder_tasks.h"
+
+/* The transmission subsystem's files are only compiled in once they exist in
+ * Core/Inc/Transmission/, so the project builds before they are pushed. */
+#if defined(__has_include)
+#  if __has_include("Transmission/common.h")
+#    define MORSE_HAVE_TRANSMISSION 1
+#  endif
+#endif
+#ifndef MORSE_HAVE_TRANSMISSION
+#  define MORSE_HAVE_TRANSMISSION 0
+#endif
+
+#if MORSE_HAVE_TRANSMISSION
 #include "Transmission/common.h"
 #include "Transmission/tx.h"
 #include "Transmission/rx.h"
 #include <stdbool.h>
 #include <string.h>
+#endif
+
+/* 1 = run the TX/RX self-test task: sends DOT, DASH, NEXT_CHAR, SPACE back to
+ * back over ultrasound and prints one result line per symbol.
+ * 0 = transmission code is initialised but nothing sends (e.g. once the
+ * encoder drives TX). Override with -DMORSE_SELFTEST=0. */
+#ifndef MORSE_SELFTEST
+#define MORSE_SELFTEST 1
+#endif
+#define MORSE_RUN_SELFTEST (MORSE_HAVE_TRANSMISSION && MORSE_SELFTEST)
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -43,6 +68,14 @@
 #define TX_RESULT_TIMEOUT_US 100000U
 #define TX_PENDING_LEN       8U
 
+/* Self-test task. Realtime priority, above the encoder's AudioTask (High), so
+ * nothing delays the end of a TX wait. 512 words covers log_printf/vsnprintf. */
+#define TEST_TASK_PRIORITY   osPriorityRealtime
+#define TEST_TASK_STACK      512U
+/* While a TX wait has more than this left, the task sleeps 1 tick (<= 1 ms)
+ * so other tasks run. The last stretch is busy-waited so pulses stay exact. */
+#define TEST_YIELD_GUARD_US  3000U
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -51,29 +84,38 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+DAC_HandleTypeDef hdac1;
+DMA_HandleTypeDef hdma_dac1_ch1;
+
 TIM_HandleTypeDef htim2;
+TIM_HandleTypeDef htim7;
 
 UART_HandleTypeDef huart1;
 
 /* USER CODE BEGIN PV */
+#if MORSE_RUN_SELFTEST
 /* Symbols sent but not yet matched to a decode, oldest first. */
 typedef struct { US_SYMBOL sym; uint32_t end_us; } tx_pending_t;
 static tx_pending_t s_pending[TX_PENDING_LEN];
 static uint8_t s_pend_head, s_pend_count;
-
+#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_DAC1_Init(void);
+static void MX_TIM7_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+#if MORSE_RUN_SELFTEST
 static const char *sym_name(US_SYMBOL s)
 {
   switch (s) {
@@ -164,6 +206,39 @@ static void report_results(void)
   }
 }
 
+/* Sleep instead of busy-waiting while a TX pulse is still far away, so the
+ * encoder tasks get CPU time. Overrides the weak no-op in tx.c. */
+void tx_wait_hook(uint32_t remaining_us)
+{
+  if (remaining_us > TEST_YIELD_GUARD_US && osKernelRunning()) {
+    osDelay(1);
+  }
+}
+
+/* Self-test: transmit the test sequence back to back at the maximum rate and
+ * print one result line per symbol. tx_send_symbol() blocks (mostly asleep,
+ * see tx_wait_hook) until the symbol's end pulse and keeps RX serviced;
+ * everything else in this loop must take less than DOT_WIDTH. */
+static void TransmissionTestTask(void const *argument)
+{
+  (void)argument;
+  static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
+  uint8_t step = 0;
+
+  for (;;) {
+    rx_listening_task();
+    rx_debug_flush();       // empty unless RX_DEBUG > 0
+    report_results();
+
+    US_SYMBOL to_send = test_sequence[step];
+    step = (uint8_t)((step + 1U) % (sizeof(test_sequence) / sizeof(test_sequence[0])));
+    pending_push(to_send, tx_send_symbol(to_send));
+  }
+}
+
+osThreadDef(txrxTest, TransmissionTestTask, TEST_TASK_PRIORITY, 0, TEST_TASK_STACK);
+#endif /* MORSE_RUN_SELFTEST */
+
 /* USER CODE END 0 */
 
 /**
@@ -195,13 +270,56 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_DMA_Init();
   MX_TIM2_Init();
   MX_USART1_UART_Init();
+  MX_DAC1_Init();
+  MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
+#if MORSE_HAVE_TRANSMISSION
   common_init();      // DWT cycle counter for delay_us()
   rx_init();          // starts TIM2 input capture (must come before tx_init)
   tx_init();
+
+  log_printf("morse32 pulse test started\r\n");
+#endif
+
   /* USER CODE END 2 */
+
+  /* USER CODE BEGIN RTOS_MUTEX */
+  /* add mutexes, ... */
+  /* USER CODE END RTOS_MUTEX */
+
+  /* USER CODE BEGIN RTOS_SEMAPHORES */
+  /* add semaphores, ... */
+  /* USER CODE END RTOS_SEMAPHORES */
+
+  /* USER CODE BEGIN RTOS_TIMERS */
+  /* start timers, add new ones, ... */
+  /* USER CODE END RTOS_TIMERS */
+
+  /* USER CODE BEGIN RTOS_QUEUES */
+  /* add queues, ... */
+  /* USER CODE END RTOS_QUEUES */
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* Encoding subsystem (TX board): creates KeyTask, AudioTask and TxTask
+   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/).
+   * TODO (team): only call this in TX mode once the TX/RX mode switch exists. */
+  Encoder_Init();
+
+#if MORSE_RUN_SELFTEST
+  /* Ultrasonic TX/RX self-test (see TransmissionTestTask). */
+  if (osThreadCreate(osThread(txrxTest), NULL) == NULL) {
+    Error_Handler();
+  }
+#endif
+  /* USER CODE END RTOS_THREADS */
+
+  /* Start scheduler */
+  osKernelStart();
+
+  /* We should never get here as control is now taken by the scheduler */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
@@ -210,24 +328,7 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // Process background receiver tasks and timeout recovery
-    rx_listening_task();
 
-    // Print queued receiver debug events (empty unless RX_DEBUG > 0)
-    rx_debug_flush();
-
-    // Print one result line per sent symbol (and any timing violation)
-    report_results();
-
-    // Transmit the test sequence back to back at the maximum rate.
-    // tx_send_symbol() blocks until the symbol's end pulse and keeps RX
-    // serviced; everything above must take less than DOT_WIDTH.
-    static uint8_t tx_step = 0;
-    static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
-
-    US_SYMBOL to_send = test_sequence[tx_step];
-    tx_step = (tx_step + 1) % (sizeof(test_sequence) / sizeof(test_sequence[0]));
-    pending_push(to_send, tx_send_symbol(to_send));
   }
   /* USER CODE END 3 */
 }
@@ -280,6 +381,50 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief DAC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_DAC1_Init(void)
+{
+
+  /* USER CODE BEGIN DAC1_Init 0 */
+
+  /* USER CODE END DAC1_Init 0 */
+
+  DAC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN DAC1_Init 1 */
+
+  /* USER CODE END DAC1_Init 1 */
+
+  /** DAC Initialization
+  */
+  hdac1.Instance = DAC1;
+  if (HAL_DAC_Init(&hdac1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** DAC channel OUT1 config
+  */
+  sConfig.DAC_HighFrequency = DAC_HIGH_FREQUENCY_INTERFACE_MODE_ABOVE_80MHZ;
+  sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;
+  sConfig.DAC_Trigger = DAC_TRIGGER_T7_TRGO;
+  sConfig.DAC_OutputBuffer = DAC_OUTPUTBUFFER_ENABLE;
+  sConfig.DAC_ConnectOnChipPeripheral = DAC_CHIPCONNECT_DISABLE;
+  sConfig.DAC_UserTrimming = DAC_TRIMMING_FACTORY;
+  if (HAL_DAC_ConfigChannel(&hdac1, &sConfig, DAC_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN DAC1_Init 2 */
+
+  /* USER CODE END DAC1_Init 2 */
+
 }
 
 /**
@@ -348,6 +493,44 @@ static void MX_TIM2_Init(void)
 }
 
 /**
+  * @brief TIM7 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM7_Init(void)
+{
+
+  /* USER CODE BEGIN TIM7_Init 0 */
+
+  /* USER CODE END TIM7_Init 0 */
+
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM7_Init 1 */
+
+  /* USER CODE END TIM7_Init 1 */
+  htim7.Instance = TIM7;
+  htim7.Init.Prescaler = 0;
+  htim7.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim7.Init.Period = 2499;
+  htim7.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim7) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim7, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM7_Init 2 */
+
+  /* USER CODE END TIM7_Init 2 */
+
+}
+
+/**
   * @brief USART1 Initialization Function
   * @param None
   * @retval None
@@ -396,6 +579,23 @@ static void MX_USART1_UART_Init(void)
 }
 
 /**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMAMUX1_CLK_ENABLE();
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel1_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel1_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+
+}
+
+/**
   * @brief GPIO Initialization Function
   * @param None
   * @retval None
@@ -409,15 +609,24 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_0, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_14, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, GPIO_PIN_14, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : MORSE_KEY_Pin */
+  GPIO_InitStruct.Pin = MORSE_KEY_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING_FALLING;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(MORSE_KEY_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pin : PC0 */
   GPIO_InitStruct.Pin = GPIO_PIN_0;
@@ -426,6 +635,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : PB14 */
+  GPIO_InitStruct.Pin = GPIO_PIN_14;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
   /*Configure GPIO pin : PD14 */
   GPIO_InitStruct.Pin = GPIO_PIN_14;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
@@ -433,14 +649,50 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
-
+/**
+  * @brief  EXTI callback, shared by every GPIO interrupt in the project.
+  * @note   Interrupt context: it only forwards the edge to the encoder.
+  *         TEMPORARY: the Morse key is the blue user button (PC13). To move
+  *         it, put the CubeMX user label MORSE_KEY on the new pin (GPIO_EXTIx,
+  *         both edges, pull-up, NVIC priority 5); no encoder code changes.
+  */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+  Encoder_EXTI_Callback(GPIO_Pin);
+}
 /* USER CODE END 4 */
+
+/**
+  * @brief  Period elapsed callback in non blocking mode
+  * @note   This function is called  when TIM6 interrupt took place, inside
+  * HAL_TIM_IRQHandler(). It makes a direct call to HAL_IncTick() to increment
+  * a global variable "uwTick" used as application time base.
+  * @param  htim : TIM handle
+  * @retval None
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  /* USER CODE BEGIN Callback 0 */
+
+  /* USER CODE END Callback 0 */
+  if (htim->Instance == TIM6)
+  {
+    HAL_IncTick();
+  }
+  /* USER CODE BEGIN Callback 1 */
+
+  /* USER CODE END Callback 1 */
+}
 
 /**
   * @brief  This function is executed in case of error occurrence.
