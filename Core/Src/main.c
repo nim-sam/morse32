@@ -109,8 +109,48 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    // tx_task();      // one burst every TX_PERIOD_MS (100 ms)
-    // rx_task();      // keeps the RX module armed, logs every burst heard
+    // Process background receiver tasks and timeout recovery
+    rx_listening_task();
+
+    // Check if a symbol was decoded and print to UART
+    US_SYMBOL received_sym;
+    if (rx_get_symbol(&received_sym)) {
+      switch (received_sym) {
+        case DOT:
+          log_printf("[RX] Decoded: DOT (.)\r\n");
+          break;
+        case DASH:
+          log_printf("[RX] Decoded: DASH (-)\r\n");
+          break;
+        case NEXT_CHAR:
+          log_printf("[RX] Decoded: NEXT_CHAR\r\n");
+          break;
+        case SPACE:
+          log_printf("[RX] Decoded: SPACE\r\n");
+          break;
+        default:
+          log_printf("[RX] Decoded: Unknown (%d)\r\n", (int)received_sym);
+          break;
+      }
+    }
+
+    // Periodically transmit a test sequence of symbols from TX
+    static uint32_t last_tx_ms = 0;
+    static uint8_t tx_step = 0;
+    static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
+
+    if ((HAL_GetTick() - last_tx_ms) >= 1500) {
+      last_tx_ms = HAL_GetTick();
+
+      US_SYMBOL to_send = test_sequence[tx_step];
+      tx_step = (tx_step + 1) % (sizeof(test_sequence) / sizeof(test_sequence[0]));
+
+      const char *name = (to_send == DOT) ? "DOT" :
+                         (to_send == DASH) ? "DASH" :
+                         (to_send == NEXT_CHAR) ? "NEXT_CHAR" : "SPACE";
+      log_printf("[TX] Transmitting symbol: %s (%d)\r\n", name, (int)to_send);
+      tx_send_symbol(to_send);
+    }
   }
   /* USER CODE END 3 */
 }
