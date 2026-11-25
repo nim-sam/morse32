@@ -57,6 +57,24 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define BLE_IRQ_Pin GPIO_PIN_6
+#define BLE_IRQ_GPIO_Port GPIOE
+#define BLE_IRQ_EXTI_IRQn EXTI9_5_IRQn
+#define USER_BUTTON_Pin GPIO_PIN_13
+#define USER_BUTTON_GPIO_Port GPIOC
+#define USER_BUTTON_EXTI_IRQn EXTI15_10_IRQn
+#define LED1_Pin GPIO_PIN_5
+#define LED1_GPIO_Port GPIOA
+#define LED2_Pin GPIO_PIN_14
+#define LED2_GPIO_Port GPIOB
+#define BLE_CS_Pin GPIO_PIN_13
+#define BLE_CS_GPIO_Port GPIOD
+#define BLE_RST_Pin GPIO_PIN_8
+#define BLE_RST_GPIO_Port GPIOA
+#define SUBGHZ_CS_Pin GPIO_PIN_5
+#define SUBGHZ_CS_GPIO_Port GPIOB
+#define WIFI_CS_Pin GPIO_PIN_0
+#define WIFI_CS_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
 
