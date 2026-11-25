@@ -47,7 +47,6 @@ extern "C" {
 #define RX_TRIG_GPIO_Port 	GPIOC
 #define ECHO_RX_Pin       	GPIO_PIN_15	// PA15 (TIM2)		--> D9
 #define ECHO_RX_GPIO_Port 	GPIOA
-#define ECHO_RX_Pin       	GPIO_PIN_15
 /* USER CODE END EC */
 
 /* Exported macro ------------------------------------------------------------*/
