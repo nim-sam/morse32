@@ -53,8 +53,6 @@
 #define MORSE_SELFTEST 1
 #endif
 #define MORSE_RUN_SELFTEST (MORSE_HAVE_TRANSMISSION && MORSE_SELFTEST)
-#include "Decoder/morse_queue.h"
-#include "Decoder/morse_decoder.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -99,6 +97,9 @@ UART_HandleTypeDef huart1;
 osThreadId defaultTaskHandle;
 osThreadId UART_printHandle;
 /* USER CODE BEGIN PV */
+/* Received Morse tokens waiting for the decoder (Core/Src/Decoder/). */
+MorseQueue morseQueue;
+
 #if MORSE_RUN_SELFTEST
 /* Symbols sent but not yet matched to a decode, oldest first. */
 typedef struct { US_SYMBOL sym; uint32_t end_us; } tx_pending_t;
@@ -185,6 +186,9 @@ static void report_results(void)
   rx_decoded_t d;
 
   while (rx_get_decoded(&d)) {
+    /* Hand the received symbol to the decoder; UART_print prints the text. */
+    (void)MorseQueue_Push(&morseQueue, (uint8_t)d.symbol);
+
     /* Anything sent well before this decode was never received. */
     while ((p = pending_oldest()) != NULL &&
            (int32_t)(d.end_us - p->end_us) > (int32_t)TX_MATCH_US) {
@@ -248,7 +252,6 @@ static void TransmissionTestTask(void const *argument)
 osThreadDef(txrxTest, TransmissionTestTask, TEST_TASK_PRIORITY, 0, TEST_TASK_STACK);
 #endif /* MORSE_RUN_SELFTEST */
 
-MorseQueue morseQueue;
 /* USER CODE END 0 */
 
 /**
@@ -286,6 +289,9 @@ int main(void)
   MX_DAC1_Init();
   MX_TIM7_Init();
   /* USER CODE BEGIN 2 */
+  MorseDecoder_Init();
+  MorseQueue_Init(&morseQueue);
+
 #if MORSE_HAVE_TRANSMISSION
   common_init();      // DWT cycle counter for delay_us()
   rx_init();          // starts TIM2 input capture (must come before tx_init)
@@ -322,7 +328,17 @@ int main(void)
   UART_printHandle = osThreadCreate(osThread(UART_print), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  /* Encoding subsystem (TX board): creates KeyTask, AudioTask and TxTask
+   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/).
+   * TODO (team): only call this in TX mode once the TX/RX mode switch exists. */
+  Encoder_Init();
+
+#if MORSE_RUN_SELFTEST
+  /* Ultrasonic TX/RX self-test (see TransmissionTestTask). */
+  if (osThreadCreate(osThread(txrxTest), NULL) == NULL) {
+    Error_Handler();
+  }
+#endif
   /* USER CODE END RTOS_THREADS */
 
   /* Start scheduler */
