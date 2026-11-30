@@ -23,6 +23,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "Encoder/encoder_tasks.h"
+#include "Decoder/morse_queue.h"
+#include "Decoder/morse_decoder.h"
 
 /* The transmission subsystem's files are only compiled in once they exist in
  * Core/Inc/Transmission/, so the project builds before they are pushed. */
@@ -51,6 +53,8 @@
 #define MORSE_SELFTEST 1
 #endif
 #define MORSE_RUN_SELFTEST (MORSE_HAVE_TRANSMISSION && MORSE_SELFTEST)
+#include "Decoder/morse_queue.h"
+#include "Decoder/morse_decoder.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -92,6 +96,8 @@ TIM_HandleTypeDef htim7;
 
 UART_HandleTypeDef huart1;
 
+osThreadId defaultTaskHandle;
+osThreadId UART_printHandle;
 /* USER CODE BEGIN PV */
 #if MORSE_RUN_SELFTEST
 /* Symbols sent but not yet matched to a decode, oldest first. */
@@ -109,6 +115,9 @@ static void MX_TIM2_Init(void);
 static void MX_USART1_UART_Init(void);
 static void MX_DAC1_Init(void);
 static void MX_TIM7_Init(void);
+void StartDefaultTask(void const * argument);
+void StartTask02(void const * argument);
+
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -239,6 +248,7 @@ static void TransmissionTestTask(void const *argument)
 osThreadDef(txrxTest, TransmissionTestTask, TEST_TASK_PRIORITY, 0, TEST_TASK_STACK);
 #endif /* MORSE_RUN_SELFTEST */
 
+MorseQueue morseQueue;
 /* USER CODE END 0 */
 
 /**
@@ -302,18 +312,17 @@ int main(void)
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
 
-  /* USER CODE BEGIN RTOS_THREADS */
-  /* Encoding subsystem (TX board): creates KeyTask, AudioTask and TxTask
-   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/).
-   * TODO (team): only call this in TX mode once the TX/RX mode switch exists. */
-  Encoder_Init();
+  /* Create the thread(s) */
+  /* definition and creation of defaultTask */
+  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 128);
+  defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
 
-#if MORSE_RUN_SELFTEST
-  /* Ultrasonic TX/RX self-test (see TransmissionTestTask). */
-  if (osThreadCreate(osThread(txrxTest), NULL) == NULL) {
-    Error_Handler();
-  }
-#endif
+  /* definition and creation of UART_print */
+  osThreadDef(UART_print, StartTask02, osPriorityHigh, 0, 512);
+  UART_printHandle = osThreadCreate(osThread(UART_print), NULL);
+
+  /* USER CODE BEGIN RTOS_THREADS */
+  /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
 
   /* Start scheduler */
@@ -328,7 +337,6 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-
   }
   /* USER CODE END 3 */
 }
@@ -411,9 +419,9 @@ static void MX_DAC1_Init(void)
 
   /** DAC channel OUT1 config
   */
-  sConfig.DAC_HighFrequency = DAC_HIGH_FREQUENCY_INTERFACE_MODE_ABOVE_80MHZ;
   sConfig.DAC_SampleAndHold = DAC_SAMPLEANDHOLD_DISABLE;
   sConfig.DAC_Trigger = DAC_TRIGGER_T7_TRGO;
+  sConfig.DAC_HighFrequency = DAC_HIGH_FREQUENCY_INTERFACE_MODE_ABOVE_80MHZ;
   sConfig.DAC_OutputBuffer = DAC_OUTPUTBUFFER_ENABLE;
   sConfig.DAC_ConnectOnChipPeripheral = DAC_CHIPCONNECT_DISABLE;
   sConfig.DAC_UserTrimming = DAC_TRIMMING_FACTORY;
@@ -439,7 +447,6 @@ static void MX_TIM2_Init(void)
 
   /* USER CODE END TIM2_Init 0 */
 
-  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
   TIM_MasterConfigTypeDef sMasterConfig = {0};
   TIM_IC_InitTypeDef sConfigIC = {0};
 
@@ -452,15 +459,6 @@ static void MX_TIM2_Init(void)
   htim2.Init.Period = 4294967295;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
-  if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
-  if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
   if (HAL_TIM_IC_Init(&htim2) != HAL_OK)
   {
     Error_Handler();
@@ -671,6 +669,80 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
   Encoder_EXTI_Callback(GPIO_Pin);
 }
 /* USER CODE END 4 */
+
+/* USER CODE BEGIN Header_StartDefaultTask */
+/**
+  * @brief  Function implementing the defaultTask thread.
+  * @param  argument: Not used
+  * @retval None
+  */
+/* USER CODE END Header_StartDefaultTask */
+void StartDefaultTask(void const * argument)
+{
+  /* USER CODE BEGIN 5 */
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+  }
+  /* USER CODE END 5 */
+}
+
+/* USER CODE BEGIN Header_StartTask02 */
+/**
+* @brief Function implementing the UART_print thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_StartTask02 */
+void StartTask02(void const * argument)
+{
+  /* USER CODE BEGIN StartTask02 */
+    char decodedChar;
+    char wordBuffer[DECODED_BUFFER_SIZE];
+    uint8_t wordIndex = 0;
+  /* Infinite loop */
+  for(;;)
+  {
+    osDelay(1);
+    if (MorseDecoder_ReadChar(&decodedChar))
+    {
+        if (decodedChar == ' ')
+        {
+            /* End of the test word: write decoded output over USART1. */
+            if (wordIndex > 0)
+            {
+                if (HAL_UART_Transmit(&huart1,
+                                      (uint8_t *)wordBuffer,
+                                      wordIndex,
+                                      HAL_MAX_DELAY) != HAL_OK)
+                {
+                  Error_Handler();
+                }
+
+                if (HAL_UART_Transmit(&huart1,
+                                      (uint8_t *)"\r\n",
+                                      2,
+                                      HAL_MAX_DELAY) != HAL_OK)
+                {
+                  Error_Handler();
+                }
+
+                wordIndex = 0;
+            }
+        }
+        else
+        {
+            /* Add a decoded character to the current test word. */
+            if (wordIndex < sizeof(wordBuffer) - 1)
+            {
+                wordBuffer[wordIndex++] = decodedChar;
+            }
+        }
+    }
+  }
+  /* USER CODE END StartTask02 */
+}
 
 /**
   * @brief  Period elapsed callback in non blocking mode
