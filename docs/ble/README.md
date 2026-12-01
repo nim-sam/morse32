@@ -4,8 +4,9 @@ The receiver board sends every decoded Morse letter over Bluetooth Low Energy
 to a phone, where it shows up as running text. It uses the Nordic UART Service
 (NUS), so any BLE UART app works and no custom app is needed.
 
-The project runs it as a FreeRTOS task (Setup 2), which is already wired into
-`main.c`. Setup 1 is a bare main loop for testing BLE on its own.
+The project runs it as a FreeRTOS task on the receiver board (Setup 2), which
+is already wired into `main.c`. Setup 1 is a bare main loop for testing BLE on
+its own.
 
 ## Quick start (phone side)
 
@@ -104,8 +105,11 @@ C_SOURCES += $(wildcard Core/Src/Bluetooth/*.c)
 CFLAGS += -DBLE_MORSE_USE_FREERTOS
 ```
 
-**`main.c`**: the task is created next to the other modules' tasks, and the
-decoder's output task forwards every decoded character:
+**`main.c`**: `DEVICE_MODE` picks the board's role. The BLE task is only
+created on the receiver board (`RX_MODE`, the default), next to the listening
+task, because only the receiver decodes letters. A `TX_MODE` build doesn't
+start BLE, so only one board advertises as "Morse". The decoder's output task
+forwards every decoded character:
 
 ```c
 /* USER CODE BEGIN Includes */
@@ -113,12 +117,18 @@ decoder's output task forwards every decoded character:
 /* USER CODE END Includes */
 
   /* USER CODE BEGIN RTOS_THREADS */
-  Encoder_Init();
+#if DEVICE_MODE == RX_MODE
+  if (osThreadCreate(osThread(rxListen), NULL) == NULL) {
+    Error_Handler();
+  }
 
   osThreadDef(bleTask, BLE_Morse_Task, osPriorityAboveNormal, 0, 512);  /* 512 words */
   if (osThreadCreate(osThread(bleTask), NULL) == NULL) {
     Error_Handler();          /* FreeRTOS heap too small: raise TOTAL_HEAP_SIZE */
   }
+#elif DEVICE_MODE == TX_MODE
+  Encoder_Init();
+#endif
   /* USER CODE END RTOS_THREADS */
 
 void StartTask02(void const * argument)     /* "UART_print" task */
