@@ -166,7 +166,7 @@ void BLE_Morse_Process(void)
 
 /* Same logic as the main loop, run from one task. Wake it early from the
    EXTI callback with vTaskNotifyGiveFromISR() if latency matters. */
-void BLE_Morse_Task(void *arg)
+void BLE_Morse_Task(void const *arg)
 {
   (void)arg;
   BLE_Morse_Init();

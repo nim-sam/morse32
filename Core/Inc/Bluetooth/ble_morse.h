@@ -18,7 +18,7 @@ uint8_t BLE_Morse_IsConnected(void);
 uint8_t BLE_Morse_IsSubscribed(void);  /* phone enabled notifications */
 
 #ifdef BLE_MORSE_USE_FREERTOS
-void    BLE_Morse_Task(void *arg);
+void    BLE_Morse_Task(void const *arg);  /* CMSIS-RTOS v1 thread signature */
 #endif
 
 #endif /* BLE_MORSE_H */

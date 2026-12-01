@@ -41,7 +41,12 @@ extern "C" {
 
 /* Exported constants --------------------------------------------------------*/
 /* USER CODE BEGIN EC */
-
+#define TX_TRIG_Pin 		GPIO_PIN_14	// PD14 (GPIO_OUT) 	--> D2
+#define TX_TRIG_GPIO_Port 	GPIOD
+#define RX_TRIG_Pin 		GPIO_PIN_0 	// PC0 (GPIO_OUT) 	--> A5
+#define RX_TRIG_GPIO_Port 	GPIOC
+#define ECHO_RX_Pin       	GPIO_PIN_15	// PA15 (TIM2)		--> D9
+#define ECHO_RX_GPIO_Port 	GPIOA
 /* USER CODE END EC */
 
 /* Exported macro ------------------------------------------------------------*/
@@ -60,17 +65,13 @@ void Error_Handler(void);
 #define BLE_IRQ_Pin GPIO_PIN_6
 #define BLE_IRQ_GPIO_Port GPIOE
 #define BLE_IRQ_EXTI_IRQn EXTI9_5_IRQn
-#define USER_BUTTON_Pin GPIO_PIN_13
-#define USER_BUTTON_GPIO_Port GPIOC
-#define USER_BUTTON_EXTI_IRQn EXTI15_10_IRQn
-#define LED1_Pin GPIO_PIN_5
-#define LED1_GPIO_Port GPIOA
-#define LED2_Pin GPIO_PIN_14
-#define LED2_GPIO_Port GPIOB
-#define BLE_CS_Pin GPIO_PIN_13
-#define BLE_CS_GPIO_Port GPIOD
+#define MORSE_KEY_Pin GPIO_PIN_13
+#define MORSE_KEY_GPIO_Port GPIOC
+#define MORSE_KEY_EXTI_IRQn EXTI15_10_IRQn
 #define BLE_RST_Pin GPIO_PIN_8
 #define BLE_RST_GPIO_Port GPIOA
+#define BLE_CS_Pin GPIO_PIN_13
+#define BLE_CS_GPIO_Port GPIOD
 #define SUBGHZ_CS_Pin GPIO_PIN_5
 #define SUBGHZ_CS_GPIO_Port GPIOB
 #define WIFI_CS_Pin GPIO_PIN_0
