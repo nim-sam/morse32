@@ -62,9 +62,20 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define BLE_IRQ_Pin GPIO_PIN_6
+#define BLE_IRQ_GPIO_Port GPIOE
+#define BLE_IRQ_EXTI_IRQn EXTI9_5_IRQn
 #define MORSE_KEY_Pin GPIO_PIN_13
 #define MORSE_KEY_GPIO_Port GPIOC
 #define MORSE_KEY_EXTI_IRQn EXTI15_10_IRQn
+#define BLE_RST_Pin GPIO_PIN_8
+#define BLE_RST_GPIO_Port GPIOA
+#define BLE_CS_Pin GPIO_PIN_13
+#define BLE_CS_GPIO_Port GPIOD
+#define SUBGHZ_CS_Pin GPIO_PIN_5
+#define SUBGHZ_CS_GPIO_Port GPIOB
+#define WIFI_CS_Pin GPIO_PIN_0
+#define WIFI_CS_GPIO_Port GPIOE
 
 /* USER CODE BEGIN Private defines */
 
