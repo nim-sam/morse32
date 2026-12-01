@@ -51,9 +51,7 @@ osThreadDef(keyTask,   KeyTask,   osPriorityAboveNormal, 0, 256);
 osThreadDef(audioTask, AudioTask, osPriorityHigh,        0, 128);
 osThreadDef(txTask,    TxTask,    osPriorityNormal,      0, 256);
 
-/* LED2 (green, PB14) lights while the tone plays */
-#define FEEDBACK_LED_PORT  GPIOB
-#define FEEDBACK_LED_PIN   GPIO_PIN_14 
+/* FEEDBACK_LED (common.h) lights while the tone plays */
 
 /* Active-low key: a pull-up holds the pin high, pressing connects it to GND.
  * TEMPORARY: the key is the blue user button (PC13, which has its own pull-up

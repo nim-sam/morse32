@@ -163,16 +163,40 @@ void BLE_Morse_Process(void)
 
 #ifdef BLE_MORSE_USE_FREERTOS
 #include "cmsis_os.h"
+#include "Transmission/common.h"   /* FEEDBACK_LED_PORT / _PIN */
+
+/* Status LED blink half-periods (ms) */
+#define LED_ERROR_MS   100U   /* fast blink: init failed */
+#define LED_ADVERT_MS  500U   /* slow blink: advertising, no phone */
+
+/* FEEDBACK_LED shows the BLE state: solid while a phone is connected,
+   slow blink while advertising, fast blink if init failed. */
+static void update_status_led(int init_status)
+{
+  static uint32_t last_toggle;
+
+  if (init_status == 0 && connected) {
+    HAL_GPIO_WritePin(FEEDBACK_LED_PORT, FEEDBACK_LED_PIN, GPIO_PIN_SET);
+    return;
+  }
+
+  uint32_t half_period = (init_status != 0) ? LED_ERROR_MS : LED_ADVERT_MS;
+  if (HAL_GetTick() - last_toggle >= half_period) {
+    last_toggle = HAL_GetTick();
+    HAL_GPIO_TogglePin(FEEDBACK_LED_PORT, FEEDBACK_LED_PIN);
+  }
+}
 
 /* Same logic as the main loop, run from one task. Wake it early from the
    EXTI callback with vTaskNotifyGiveFromISR() if latency matters. */
 void BLE_Morse_Task(void const *arg)
 {
   (void)arg;
-  BLE_Morse_Init();
+  int init_status = BLE_Morse_Init();
   for (;;) {
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
     BLE_Morse_Process();
+    update_status_led(init_status);
   }
 }
 #endif
