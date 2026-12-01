@@ -69,16 +69,15 @@
 #define RX_MAX_DUP_STREAK 2U
 #endif
 
-/* RX_TX_GATE (1 = on)
- * Self-test only, where TX and RX run on the same MCU. A detection is only
+/* RX_TX_GATE (0 = off)
+ * Must stay 0 for the two-board link: the RX board can't see the TX
+ * board's triggers, so with the gate on every burst would be rejected.
+ * Set to 1 only when TX and RX run on the same MCU. Then a detection is only
  * accepted if tx.c fired a Trig shortly before it (see RX_TX_MATCH_US), and
  * each Trig can validate one detection at most (g_tx_trig_count). Everything
- * else is rejected as "untx". This is what keeps symbols decoding while the
- * hardware noise is present.
- * Set to 0 for a real two-board link: there the RX can't see TX triggers,
- * and every burst would be rejected. */
+ * else is rejected as "untx". */
 #ifndef RX_TX_GATE
-#define RX_TX_GATE 1
+#define RX_TX_GATE 0
 #endif
 
 /* RX_TX_MATCH_US (20 000 us)

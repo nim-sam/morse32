@@ -58,7 +58,7 @@ typedef char US_SYMBOL;
 extern volatile uint32_t g_last_tx_trig_us;
 
 /* Incremented on every TX trigger. Lets rx.c check that a detection was
- * caused by a real TX pulse (self-test only: TX and RX on the same MCU). */
+ * caused by a real TX pulse (only with RX_TX_GATE=1: TX and RX on one MCU). */
 extern volatile uint32_t g_tx_trig_count;
 
 // Call once at startup, before anything else in this module.

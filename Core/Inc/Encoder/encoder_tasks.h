@@ -4,8 +4,8 @@
  *
  *   Morse key (EXTI) --keyEdgeQ--> KeyTask --audioCmdQ--> AudioTask -> speaker
  *                                     |
- *                                     +----txSymbolQ--> TxTask -> us_send()
- *                                                                 (Nadeem)
+ *                                     +----txSymbolQ--> TxTask -> tx_send_symbol()
+ *                                                                 (Transmission)
  */
 #ifndef ENCODER_TASKS_H
 #define ENCODER_TASKS_H
