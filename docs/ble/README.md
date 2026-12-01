@@ -208,6 +208,18 @@ stay high.
 | BLE_RST | PA8 | Output, low at boot (held in reset until init) |
 | WIFI_CS / SUBGHZ_CS | PE0 / PB5 | Outputs, held high |
 
+## Status LED
+
+With FreeRTOS, `BLE_Morse_Task` shows the BLE state on LED2 (green, PB14,
+`FEEDBACK_LED_*` in `common.h`). The TX board uses the same LED for its tone,
+which is safe because a board only ever runs one role.
+
+| LED2 | Meaning |
+|---|---|
+| Slow blink (500 ms) | Advertising, no phone connected |
+| Solid on | Phone connected |
+| Fast blink (100 ms) | Init failed (see `ble_morse_last_error`) |
+
 ## Troubleshooting
 
 | Symptom | Cause |

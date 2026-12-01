@@ -8,6 +8,12 @@
 extern UART_HandleTypeDef huart1;
 extern TIM_HandleTypeDef  htim2;
 
+/* LED2 (green, PB14). Shared by both roles, which never run on the same
+ * board: TX lights it while the tone plays (encoder_tasks.c), RX shows the
+ * Bluetooth state with it (BLE_Morse_Task in ble_morse.c). */
+#define FEEDBACK_LED_PORT  GPIOB
+#define FEEDBACK_LED_PIN   GPIO_PIN_14
+
 // Trig pulse width, must be greater or equal to 10U
 #ifndef TRIG_PULSE_US
 #define TRIG_PULSE_US 12U
