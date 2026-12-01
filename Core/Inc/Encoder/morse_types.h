@@ -9,7 +9,6 @@
  * button timing into one of the 4 symbols below, and only the symbols travel.
  *
  * Each value is a printable ASCII character, so a symbol:
- *   - fits the agreed `void us_send(char c)` interface with no conversion
  *   - prints directly over UART when debugging (".-/ ")
  *
  * The gap between dots/dashes inside one letter (1 dit) is NOT a symbol:
@@ -34,13 +33,5 @@ static inline int morse_symbol_is_valid(char c)
     return (c == MORSE_DOT) || (c == MORSE_DASH) ||
            (c == MORSE_NEXTCHAR) || (c == MORSE_WORDSPACE);
 }
-
-/**
- * Entry point of the transmission subsystem (Nadeem).
- * Called by the encoder's TxTask, one symbol at a time, in order.
- * It may block while the ultrasonic pulses are sent: the encoder
- * queues symbols, so button handling never waits on it.
- */
-void us_send(char c);
 
 #endif /* MORSE_TYPES_H */

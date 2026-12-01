@@ -27,33 +27,19 @@
 #include "Decoder/morse_queue.h"
 #include "Decoder/morse_decoder.h"
 
-/* The transmission subsystem's files are only compiled in once they exist in
- * Core/Inc/Transmission/, so the project builds before they are pushed. */
-#if defined(__has_include)
-#  if __has_include("Transmission/common.h")
-#    define MORSE_HAVE_TRANSMISSION 1
-#  endif
-#endif
-#ifndef MORSE_HAVE_TRANSMISSION
-#  define MORSE_HAVE_TRANSMISSION 0
-#endif
-
-#if MORSE_HAVE_TRANSMISSION
 #include "Transmission/common.h"
 #include "Transmission/tx.h"
 #include "Transmission/rx.h"
-#include <stdbool.h>
-#include <string.h>
-#endif
 
-/* 1 = run the TX/RX self-test task: sends DOT, DASH, NEXT_CHAR, SPACE back to
- * back over ultrasound and prints one result line per symbol.
- * 0 = transmission code is initialised but nothing sends (e.g. once the
- * encoder drives TX). Override with -DMORSE_SELFTEST=0. */
-#ifndef MORSE_SELFTEST
-#define MORSE_SELFTEST 1
+/* Device mode: set DEVICE_MODE to RX_MODE or TX_MODE.
+ * RX_MODE: runs the listening task (receives and decodes symbols).
+ * TX_MODE: runs the encoding tasks (Morse key -> symbols).
+ * Can also be set from the build, e.g. -DDEVICE_MODE=TX_MODE. */
+#define RX_MODE 0
+#define TX_MODE 1
+#ifndef DEVICE_MODE
+#define DEVICE_MODE RX_MODE
 #endif
-#define MORSE_RUN_SELFTEST (MORSE_HAVE_TRANSMISSION && MORSE_SELFTEST)
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -63,21 +49,9 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* A decode belongs to a sent symbol if it arrives within this long after
- * the symbol's end pulse (flight time + processing are a few ms). */
-#define TX_MATCH_US          20000U
-/* A sent symbol with no decode after this long is reported as lost.
- * Must stay below DOT_WIDTH so results print one symbol behind at most. */
-#define TX_RESULT_TIMEOUT_US 100000U
-#define TX_PENDING_LEN       8U
-
-/* Self-test task. Realtime priority, above the encoder's AudioTask (High), so
- * nothing delays the end of a TX wait. 512 words covers log_printf/vsnprintf. */
-#define TEST_TASK_PRIORITY   osPriorityRealtime
-#define TEST_TASK_STACK      512U
 /* While a TX wait has more than this left, the task sleeps 1 tick (<= 1 ms)
  * so other tasks run. The last stretch is busy-waited so pulses stay exact. */
-#define TEST_YIELD_GUARD_US  3000U
+#define TX_YIELD_GUARD_US  3000U
 
 /* USER CODE END PD */
 
@@ -103,12 +77,6 @@ osThreadId UART_printHandle;
 /* Received Morse tokens waiting for the decoder (Core/Src/Decoder/). */
 MorseQueue morseQueue;
 
-#if MORSE_RUN_SELFTEST
-/* Symbols sent but not yet matched to a decode, oldest first. */
-typedef struct { US_SYMBOL sym; uint32_t end_us; } tx_pending_t;
-static tx_pending_t s_pending[TX_PENDING_LEN];
-static uint8_t s_pend_head, s_pend_count;
-#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -129,132 +97,37 @@ void StartTask02(void const * argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#if MORSE_RUN_SELFTEST
-static const char *sym_name(US_SYMBOL s)
-{
-  switch (s) {
-    case DOT:       return "DOT";
-    case DASH:      return "DASH";
-    case NEXT_CHAR: return "NEXT_CHAR";
-    case SPACE:     return "SPACE";
-    default:        return "?";
-  }
-}
-
-/* One line per symbol: what was sent, what was decoded, and the measured
- * period. tx == NULL means a decode arrived with nothing sent. rx == NULL
- * means the sent symbol was never decoded (lost). */
-static void log_result(const char *tx, const rx_decoded_t *rx)
-{
-  if (rx == NULL) {
-    log_printf("TX: %-9s  RX: ---------  LOST\r\n", tx);
-    return;
-  }
-  const char *rx_name = sym_name(rx->symbol);
-  bool mismatch = (tx == NULL) || (strcmp(tx, rx_name) != 0);
-  log_printf("TX: %-9s  RX: %-9s  width: %lu.%03lu ms%s\r\n",
-             tx ? tx : "---------", rx_name,
-             (unsigned long)(rx->width_us / 1000U),
-             (unsigned long)(rx->width_us % 1000U),
-             mismatch ? "  MISMATCH" : "");
-}
-
-static const tx_pending_t *pending_oldest(void)
-{
-  return s_pend_count ? &s_pending[s_pend_head] : NULL;
-}
-
-static void pending_pop(void)
-{
-  s_pend_head = (uint8_t)((s_pend_head + 1U) % TX_PENDING_LEN);
-  s_pend_count--;
-}
-
-static void pending_push(US_SYMBOL sym, uint32_t end_us)
-{
-  if (s_pend_count == TX_PENDING_LEN) {          /* full: oldest is lost */
-    log_result(sym_name(pending_oldest()->sym), NULL);
-    pending_pop();
-  }
-  uint8_t i = (uint8_t)((s_pend_head + s_pend_count) % TX_PENDING_LEN);
-  s_pending[i].sym = sym;
-  s_pending[i].end_us = end_us;
-  s_pend_count++;
-}
-
-/* Print one line per sent symbol, in order. Decodes are matched to sent
- * symbols by time, so a lost symbol cannot shift the ones after it. */
-static void report_results(void)
-{
-  const tx_pending_t *p;
-  rx_decoded_t d;
-
-  while (rx_get_decoded(&d)) {
-    /* Hand the received symbol to the decoder; UART_print prints the text. */
-    (void)MorseQueue_Push(&morseQueue, (uint8_t)d.symbol);
-
-    /* Anything sent well before this decode was never received. */
-    while ((p = pending_oldest()) != NULL &&
-           (int32_t)(d.end_us - p->end_us) > (int32_t)TX_MATCH_US) {
-      log_result(sym_name(p->sym), NULL);
-      pending_pop();
-    }
-    p = pending_oldest();
-    if (p != NULL && (int32_t)(d.end_us - p->end_us) >= 0) {
-      log_result(sym_name(p->sym), &d);
-      pending_pop();
-    } else {
-      log_result(NULL, &d);                      /* nothing was sent */
-    }
-  }
-
-  while ((p = pending_oldest()) != NULL &&
-         (uint32_t)(now_us() - p->end_us) > TX_RESULT_TIMEOUT_US) {
-    log_result(sym_name(p->sym), NULL);
-    pending_pop();
-  }
-
-  static uint32_t seen_violations;
-  uint32_t v = tx_violation_count();
-  if (v != seen_violations) {
-    log_printf("TX: timing violation x%lu, chain restarted\r\n",
-               (unsigned long)(v - seen_violations));
-    seen_violations = v;
-  }
-}
-
+#if DEVICE_MODE == TX_MODE
 /* Sleep instead of busy-waiting while a TX pulse is still far away, so the
  * encoder tasks get CPU time. Overrides the weak no-op in tx.c. */
 void tx_wait_hook(uint32_t remaining_us)
 {
-  if (remaining_us > TEST_YIELD_GUARD_US && osKernelRunning()) {
+  if (remaining_us > TX_YIELD_GUARD_US && osKernelRunning()) {
     osDelay(1);
   }
 }
+#endif
 
-/* Self-test: transmit the test sequence back to back at the maximum rate and
- * print one result line per symbol. tx_send_symbol() blocks (mostly asleep,
- * see tx_wait_hook) until the symbol's end pulse and keeps RX serviced;
- * everything else in this loop must take less than DOT_WIDTH. */
-static void TransmissionTestTask(void const *argument)
+#if DEVICE_MODE == RX_MODE
+/* RX board: keep the receiver serviced and hand every decoded symbol to the
+ * decoder queue. UART_print prints the decoded text. */
+static void RxListenTask(void const *argument)
 {
   (void)argument;
-  static const US_SYMBOL test_sequence[] = { DOT, DASH, NEXT_CHAR, SPACE };
-  uint8_t step = 0;
+  rx_decoded_t d;
 
   for (;;) {
     rx_listening_task();
     rx_debug_flush();       // empty unless RX_DEBUG > 0
-    report_results();
-
-    US_SYMBOL to_send = test_sequence[step];
-    step = (uint8_t)((step + 1U) % (sizeof(test_sequence) / sizeof(test_sequence[0])));
-    pending_push(to_send, tx_send_symbol(to_send));
+    while (rx_get_decoded(&d)) {
+      (void)MorseQueue_Push(&morseQueue, (uint8_t)d.symbol);
+    }
+    osDelay(1);
   }
 }
 
-osThreadDef(txrxTest, TransmissionTestTask, TEST_TASK_PRIORITY, 0, TEST_TASK_STACK);
-#endif /* MORSE_RUN_SELFTEST */
+osThreadDef(rxListen, RxListenTask, osPriorityAboveNormal, 0, 512);
+#endif
 
 /* USER CODE END 0 */
 
@@ -297,13 +170,9 @@ int main(void)
   MorseDecoder_Init();
   MorseQueue_Init(&morseQueue);
 
-#if MORSE_HAVE_TRANSMISSION
   common_init();      // DWT cycle counter for delay_us()
   rx_init();          // starts TIM2 input capture (must come before tx_init)
   tx_init();
-
-  log_printf("morse32 pulse test started\r\n");
-#endif
 
   /* USER CODE END 2 */
 
@@ -333,10 +202,11 @@ int main(void)
   UART_printHandle = osThreadCreate(osThread(UART_print), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* Encoding subsystem (TX board): creates KeyTask, AudioTask and TxTask
-   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/).
-   * TODO (team): only call this in TX mode once the TX/RX mode switch exists. */
-  Encoder_Init();
+#if DEVICE_MODE == RX_MODE
+  /* RX board: listening task (see RxListenTask). */
+  if (osThreadCreate(osThread(rxListen), NULL) == NULL) {
+    Error_Handler();
+  }
 
   /* BLE output (Core/Src/Bluetooth/, docs/ble/README.md): the only task that
    * touches SPI3 and the BLE module. Decoded letters reach it through
@@ -345,12 +215,12 @@ int main(void)
   if (osThreadCreate(osThread(bleTask), NULL) == NULL) {
     Error_Handler();
   }
-
-#if MORSE_RUN_SELFTEST
-  /* Ultrasonic TX/RX self-test (see TransmissionTestTask). */
-  if (osThreadCreate(osThread(txrxTest), NULL) == NULL) {
-    Error_Handler();
-  }
+#elif DEVICE_MODE == TX_MODE
+  /* TX board: encoding subsystem. Creates KeyTask, AudioTask and TxTask
+   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/). */
+  Encoder_Init();
+#else
+#error "DEVICE_MODE must be RX_MODE or TX_MODE"
 #endif
   /* USER CODE END RTOS_THREADS */
 

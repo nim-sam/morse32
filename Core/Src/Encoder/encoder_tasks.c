@@ -7,7 +7,7 @@
  *             morse_encoder.c, and tells AudioTask when to beep.
  *   AudioTask (speaker feedback)     - starts and stops the DAC tone.
  *   TxTask    (handoff)              - passes symbols, in order, to the
- *             transmission subsystem's us_send(). us_send may block while
+ *             transmission subsystem's tx_send_symbol(). It blocks while
  *             it pulses the ultrasonic sensor; the queue absorbs that, so
  *             the key is never missed and the tone never lags.
  *
@@ -19,6 +19,8 @@
 #include "Encoder/morse_types.h"
 #include "Encoder/morse_encoder.h"
 #include "Encoder/morse_audio.h"
+#include "Transmission/common.h"
+#include "Transmission/tx.h"
 
 /* CubeMX writes these into main.h when the key's pin has the user label
  * MORSE_KEY (see ENCODER_README.md, CubeMX step 1). */
@@ -165,11 +167,18 @@ static void TxTask(void const *argument)
     (void)argument;
     for (;;) {
         osEvent ev = osMessageGet(txSymbolQHandle, osWaitForever);
-        if (ev.status == osEventMessage) {
-            us_send((char)ev.value.v);
+        if (ev.status != osEventMessage) {
+            continue;
+        }
+
+        /* Encoder symbols are ASCII ('.', '-', '/', ' '); the transmission
+         * subsystem uses DOT / DASH / NEXT_CHAR / SPACE. */
+        switch ((char)ev.value.v) {
+            case MORSE_DOT:       tx_send_symbol(DOT);       break;
+            case MORSE_DASH:      tx_send_symbol(DASH);      break;
+            case MORSE_NEXTCHAR:  tx_send_symbol(NEXT_CHAR); break;
+            case MORSE_WORDSPACE: tx_send_symbol(SPACE);     break;
+            default:                                         break;
         }
     }
 }
-
-/* us_send() itself is in encoder_link.c (print, drop, or send over ultrasound,
- * depending on what's in the build). */
