@@ -14,7 +14,8 @@ Blue button (EXTI) --keyEdgeQ--> KeyTask --audioCmdQ--> AudioTask --> tone on PA
 | `Core/Inc/Encoder/morse_types.h` | **Shared.** The 4 symbol types and the `us_send(char)` declaration |
 | `Core/Inc/Encoder/morse_encoder.h`, `Core/Src/Encoder/morse_encoder.c` | Press classification: press/pause lengths → symbols. Plain C, no HAL |
 | `Core/Inc/Encoder/morse_audio.h`, `Core/Src/Encoder/morse_audio.c` | Tone: `arm_sin_f32` sine table, played by TIM7 → DAC1 OUT1 → circular DMA |
-| `Core/Inc/Encoder/encoder_tasks.h`, `Core/Src/Encoder/encoder_tasks.c` | KeyTask, AudioTask, TxTask, their queues, the EXTI hook, the stand-in `us_send` |
+| `Core/Inc/Encoder/encoder_tasks.h`, `Core/Src/Encoder/encoder_tasks.c` | KeyTask, AudioTask, TxTask, their queues, the EXTI hook |
+| `Core/Src/Encoder/encoder_link.c` | `us_send()`: the handoff to Transmission's `tx_send_symbol()` |
 
 ## Interface for Transmission (Nadeem) and Decoding (Alex)
 
@@ -35,9 +36,19 @@ void us_send(char c);   // Transmission implements it; the encoder calls it
 4. `WORDSPACE` always comes right after a `NEXTCHAR`, after a 7-dit pause (840 ms).
 5. After a `WORDSPACE`, nothing is sent until the next press: an idle key sends nothing.
 6. `us_send()` is called from one task (TxTask), in order, and **may block**: a 64-symbol queue absorbs it.
-7. Until Transmission defines `us_send()`, a `__weak` stand-in prints each symbol on USART1
-   (115200 baud), e.g. `.../---/.../ `. Defining the real one anywhere in the project replaces
-   it automatically; nothing in the encoder needs to change.
+7. `us_send()` is in `encoder_link.c` and only *uses* the Transmission API. It does one of three things:
+
+| Build | `us_send()` |
+|---|---|
+| No Transmission files | prints the symbol on USART1 (`.../---/.../ `) |
+| Transmission present, its self-test sending (`MORSE_SELFTEST` not 0, the default) | drops the symbol: only one task may call `tx_send_symbol()` |
+| Transmission present, `-DMORSE_SELFTEST=0` | maps `. - / space` to `DOT DASH NEXT_CHAR SPACE` and calls `tx_send_symbol()` (blocks 165-195 ms; the 64-symbol queue absorbs it), printing `TX DOT` etc. |
+
+Build the encoder-driven version with:
+
+```bash
+make C_DEFS="-DUSE_HAL_DRIVER -DSTM32L4S5xx -DARM_MATH_CM4 -DMORSE_SELFTEST=0"
+```
 
 ## How it fits into morse32 (merge notes)
 
@@ -52,10 +63,9 @@ void us_send(char c);   // Transmission implements it; the encoder calls it
 - **`main.c`:** the Transmission includes and calls are wrapped in `#if MORSE_HAVE_TRANSMISSION`,
   which turns on by itself once `Core/Inc/Transmission/common.h` exists. So the project builds
   before those files are pushed and is unchanged after.
-- **Transmission's `while(1)` loop (`tx_task()` / `rx_task()`) no longer runs**, because
-  `osKernelStart()` never returns. The TX side belongs in `us_send()`; the RX side in a task or
-  interrupt (Transmission's call). Note: TIM2's interrupt is at priority 0, which is fine as long
-  as its handler calls no FreeRTOS functions; one that does needs priority 5 or higher.
+- **FreeRTOS heap: 16384 bytes** (`FREERTOS.configTOTAL_HEAP_SIZE` in the `.ioc`, so CubeMX keeps
+  it). At CubeMX's default of 3000, `defaultTask` + `UART_print` leave no room and
+  `Encoder_Init()` stops the board in `Error_Handler()` at startup. All tasks use ~8.4 KB.
 
 ## Build
 
