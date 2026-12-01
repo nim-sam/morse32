@@ -171,16 +171,5 @@ static void TxTask(void const *argument)
     }
 }
 
-/* ---- Stand-in for the transmission subsystem ------------------------------
- * Until Nadeem's us_send() is in the project, this prints each symbol over
- * USART1 (ST-LINK virtual COM port, 115200 baud), e.g. ".../---/.../ ".
- * __weak: as soon as his real us_send() is compiled in, it replaces this
- * one automatically, with no change needed here. */
-__weak void us_send(char c)
-{
-    extern UART_HandleTypeDef huart1;
-    HAL_UART_Transmit(&huart1, (uint8_t *)&c, 1, 10);
-    if (c == MORSE_WORDSPACE) {
-        HAL_UART_Transmit(&huart1, (uint8_t *)"\r\n", 2, 10);
-    }
-}
+/* us_send() itself is in encoder_link.c (print, drop, or send over ultrasound,
+ * depending on what's in the build). */
