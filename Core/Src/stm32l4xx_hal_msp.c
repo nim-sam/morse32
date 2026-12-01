@@ -266,7 +266,9 @@ void HAL_TIM_IC_MspInit(TIM_HandleTypeDef* htim_ic)
     /* TIM2 interrupt Init */
     HAL_NVIC_SetPriority(TIM2_IRQn, 5, 0);
     /* USER CODE BEGIN TIM2_MspInit 1 */
-
+    /* Echo input capture (rx.c) needs this interrupt. CubeMX stopped
+     * generating the enable call, so it lives here to survive regeneration. */
+    HAL_NVIC_EnableIRQ(TIM2_IRQn);
     /* USER CODE END TIM2_MspInit 1 */
 
   }
