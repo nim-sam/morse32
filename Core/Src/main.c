@@ -36,7 +36,7 @@
 #define TX_MODE       1
 #define LOOPBACK_MODE 2
 #ifndef DEVICE_MODE
-#define DEVICE_MODE RX_MODE
+#define DEVICE_MODE TX_MODE
 #endif
 /* USER CODE END Includes */
 

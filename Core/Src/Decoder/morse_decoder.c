@@ -2,13 +2,21 @@
 #include "Transmission/common.h"
 #include "Bluetooth/ble_morse.h"
 #include "cmsis_os.h"
+#include <stdbool.h>
 #include <string.h>
 
 #define LETTER_MAX_LEN  8
 #define WORD_MAX_LEN    128
 
-osMessageQDef(symbol_queue, 32, uint32_t);
-static osMessageQId symbol_queue_id = NULL;
+#define SYMBOL_BUFFER_SIZE 32
+
+// Received symbols waiting to be decoded, protected by symbol_mutex
+static morse_symbol_t symbol_buffer[SYMBOL_BUFFER_SIZE];
+static uint8_t symbol_head = 0;
+static uint8_t symbol_count = 0;
+
+osMutexDef(symbol_mutex);
+static osMutexId symbol_mutex_id;
 
 static void decoder_task(void const *argument);
 osThreadDef(decoder_task, decoder_task, osPriorityNormal, 0, 512);
@@ -19,8 +27,8 @@ static uint8_t letter_len = 0;
 
 void morse_decoder_init(void)
 {
-    symbol_queue_id = osMessageCreate(osMessageQ(symbol_queue), NULL);
-    if (symbol_queue_id == NULL) {
+    symbol_mutex_id = osMutexCreate(osMutex(symbol_mutex));
+    if (symbol_mutex_id == NULL) {
         Error_Handler();
     }
     if (osThreadCreate(osThread(decoder_task), NULL) == NULL) {
@@ -30,10 +38,28 @@ void morse_decoder_init(void)
 
 void morse_decoder_push(morse_symbol_t symbol)
 {
-    if (symbol_queue_id == NULL) {
-        return;
+    osMutexWait(symbol_mutex_id, osWaitForever);
+    if (symbol_count < SYMBOL_BUFFER_SIZE) {
+        symbol_buffer[(symbol_head + symbol_count) % SYMBOL_BUFFER_SIZE] = symbol;
+        symbol_count++;
     }
-    osMessagePut(symbol_queue_id, symbol, 0);
+    osMutexRelease(symbol_mutex_id);
+}
+
+// Takes the oldest symbol, returns false if there is none
+static bool take_symbol(morse_symbol_t *symbol)
+{
+    bool found = false;
+
+    osMutexWait(symbol_mutex_id, osWaitForever);
+    if (symbol_count > 0) {
+        *symbol = symbol_buffer[symbol_head];
+        symbol_head = (symbol_head + 1) % SYMBOL_BUFFER_SIZE;
+        symbol_count--;
+        found = true;
+    }
+    osMutexRelease(symbol_mutex_id);
+    return found;
 }
 
 static char morse_to_char(const char *code)
@@ -99,19 +125,19 @@ static char decode(morse_symbol_t symbol)
 
 static void decoder_task(void const *argument)
 {
-    osEvent event;
+    morse_symbol_t symbol;
     char c;
     char word[WORD_MAX_LEN];
     uint8_t word_len = 0;
 
     for (;;) {
-        event = osMessageGet(symbol_queue_id, osWaitForever);
-        if (event.status != osEventMessage) {
+        if (!take_symbol(&symbol)) {
+            osDelay(1);
             continue;
         }
 
-        log_symbol('R', event.value.v);
-        c = decode(event.value.v);
+        log_symbol('R', symbol);
+        c = decode(symbol);
         if (c == 0) {
             continue;
         }

@@ -6,9 +6,9 @@
 
 // Calibrates the sensor and creates rx_task, which pushes every received
 // symbol to the decoder with morse_decoder_push().
-// Call it before any other task or queue is created: calibration needs the
+// Call it before any other task or mutex is created: calibration needs the
 // HAL tick, which FreeRTOS blocks until the scheduler starts once a task or
-// queue exists.
+// mutex exists.
 void rx_init(void);
 
 #endif

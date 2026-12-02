@@ -131,7 +131,7 @@ key (EXTI) --> key_task --> tx_send() --> tx_task --> TX sensor
   press and release times into symbols.
 - `audio_task` plays a 1 kHz tone: a sine table played by TIM7 → DAC1 → circular
   DMA (`morse_audio.c`), so the tone takes no CPU time.
-- `tx_send()` queues the symbol without blocking. `tx_task` (`tx.c`) sends it,
+- `tx_send()` adds the symbol to a shared buffer. `tx_task` (`tx.c`) sends it,
   taking 165-195 ms per symbol. It sleeps while the next pulse is far away and
   busy-waits the last 3 ms so pulses are on time.
 - Call `tx_init()` before `encoder_init()`.
@@ -149,13 +149,21 @@ Echo edge (TIM2 interrupt) --> rx_task --> morse_decoder_push() --> decoder_task
   one of the board's own pulses.
 - `rx_task` (`rx.c`) triggers the sensor, sleeps until the Echo window ends,
   works out the gap since the previous burst and pushes the symbol to the
-  decoder's queue.
-- `decoder_task` (`morse_decoder.c`) waits on that queue, builds letters, sends
-  each one to Bluetooth and prints each word on USART1.
+  decoder's buffer.
+- `decoder_task` (`morse_decoder.c`) takes symbols from that buffer, builds letters,
+  sends each one to Bluetooth and prints each word on USART1.
 - `ble_task` (`ble_morse.c`) owns the Bluetooth module. It advertises as
   "Morse" with the Nordic UART Service and sends queued letters as notifications.
 - Call `rx_init()` before any other init: its calibration needs the HAL tick,
-  which FreeRTOS blocks until the scheduler starts once a task or queue exists.
+  which FreeRTOS blocks until the scheduler starts once a task or mutex exists.
+
+### Shared data
+
+Tasks exchange data through shared variables. The symbol buffers in `tx.c` and
+`morse_decoder.c` are protected by a mutex. Data shared with an interrupt (Echo
+times, key edge) uses `volatile` variables, since an interrupt can't wait for a
+mutex. The only OS signal is the one from the Echo interrupt that wakes
+`rx_task`, so it doesn't have to poll.
 
 ### Settings
 

@@ -15,6 +15,6 @@ extern volatile bool tx_running;  // set by tx_init()
 extern volatile uint32_t tx_last_pulse_us;
 
 void tx_init(void);                   // creates tx_task
-void tx_send(morse_symbol_t symbol);  // queues a symbol, doesn't block
+void tx_send(morse_symbol_t symbol);  // adds a symbol to the send buffer
 
 #endif

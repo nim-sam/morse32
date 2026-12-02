@@ -2,8 +2,15 @@
 #include "cmsis_os.h"
 #include <stdbool.h>
 
-osMessageQDef(tx_queue, 64, uint32_t);
-static osMessageQId tx_queue_id = NULL;
+#define TX_BUFFER_SIZE 64
+
+// Symbols waiting to be sent, protected by tx_mutex
+static morse_symbol_t tx_buffer[TX_BUFFER_SIZE];
+static uint8_t tx_head = 0;
+static uint8_t tx_count = 0;
+
+osMutexDef(tx_mutex);
+static osMutexId tx_mutex_id;
 
 static void tx_task(void const *argument);
 osThreadDef(tx_task, tx_task, osPriorityNormal, 0, 256);
@@ -20,8 +27,8 @@ void tx_init(void)
     pulse_sent = false;
     tx_running = true;
 
-    tx_queue_id = osMessageCreate(osMessageQ(tx_queue), NULL);
-    if (tx_queue_id == NULL) {
+    tx_mutex_id = osMutexCreate(osMutex(tx_mutex));
+    if (tx_mutex_id == NULL) {
         Error_Handler();
     }
     if (osThreadCreate(osThread(tx_task), NULL) == NULL) {
@@ -31,10 +38,28 @@ void tx_init(void)
 
 void tx_send(morse_symbol_t symbol)
 {
-    if (tx_queue_id == NULL) {
-        return;
+    osMutexWait(tx_mutex_id, osWaitForever);
+    if (tx_count < TX_BUFFER_SIZE) {
+        tx_buffer[(tx_head + tx_count) % TX_BUFFER_SIZE] = symbol;
+        tx_count++;
     }
-    osMessagePut(tx_queue_id, symbol, 0);
+    osMutexRelease(tx_mutex_id);
+}
+
+// Takes the oldest symbol, returns false if there is none
+static bool take_symbol(morse_symbol_t *symbol)
+{
+    bool found = false;
+
+    osMutexWait(tx_mutex_id, osWaitForever);
+    if (tx_count > 0) {
+        *symbol = tx_buffer[tx_head];
+        tx_head = (tx_head + 1) % TX_BUFFER_SIZE;
+        tx_count--;
+        found = true;
+    }
+    osMutexRelease(tx_mutex_id);
+    return found;
 }
 
 static void send_pulse(void)
@@ -104,12 +129,13 @@ static void send_symbol(morse_symbol_t symbol)
 
 static void tx_task(void const *argument)
 {
-    osEvent event;
+    morse_symbol_t symbol;
 
     for (;;) {
-        event = osMessageGet(tx_queue_id, osWaitForever);
-        if (event.status == osEventMessage) {
-            send_symbol(event.value.v);
+        if (take_symbol(&symbol)) {
+            send_symbol(symbol);
+        } else {
+            osDelay(1);
         }
     }
 }
