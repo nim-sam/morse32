@@ -88,11 +88,13 @@ static void send_symbol(morse_symbol_t symbol)
     }
 
     if (elapsed_us > period_us - TX_LATE_MARGIN_US) {
-        // Too late to continue the chain. Wait until the gap is long enough
-        // that the receiver won't decode it as a symbol, then start over.
-        if (elapsed_us < break_us) {
-            wait_until_us(tx_last_pulse_us + break_us);
+        // Too late to continue the chain, start over. After a long silence,
+        // send a sync pulse first so the receiver is listening when the start
+        // pulse comes. The break is too long to be decoded as a symbol.
+        if (elapsed_us >= break_us) {
+            send_pulse();
         }
+        wait_until_us(tx_last_pulse_us + break_us);
         send_pulse();
     }
 

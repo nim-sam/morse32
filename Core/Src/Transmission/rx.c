@@ -9,7 +9,7 @@
 // The time between two bursts gives the symbol.
 
 #define MIN_ECHO_US         150U     // shorter Echo pulses are electrical noise
-#define REARM_DELAY_MS      2U       // let the sensor go idle before the next trigger
+#define REARM_DELAY_US      1000U    // let the sensor go idle before the next trigger
 #define RISE_TIMEOUT_MS     5U       // trigger was ignored if Echo hasn't risen by then
 #define STALL_TIMEOUT_MS    400U     // give up on an Echo that never falls
 #define TX_MATCH_US         3000U    // loopback: our own burst arrives within this long of the pulse
@@ -17,7 +17,7 @@
 #define DEFAULT_NO_ECHO_US  134000U  // used if calibration fails
 
 #define CALIB_SAMPLES       5U
-#define CALIB_MIN_US        5000U    // shorter windows were closed by noise
+#define CALIB_MIN_US        100000U  // shorter windows were closed by noise
 #define CALIB_MARGIN_US     1500U
 #define CALIB_QUIET_MS      150U
 #define CALIB_SETTLE_MS     1000U
@@ -39,6 +39,7 @@ typedef enum {
 static volatile echo_state_t echo_state = ECHO_IDLE;
 static volatile uint32_t rise_us;
 static volatile uint32_t fall_us;
+static volatile uint32_t last_edge_us;
 static osThreadId rx_task_id = NULL;
 
 static uint32_t no_echo_us = DEFAULT_NO_ECHO_US;
@@ -68,6 +69,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
     }
 
     uint32_t time_us = HAL_TIM_ReadCapturedValue(htim, TIM_CHANNEL_1);
+    last_edge_us = time_us;
 
     if (echo_is_high()) {
         if (echo_state == ECHO_WAIT_RISE) {
@@ -129,36 +131,24 @@ static void wait_echo_quiet(void)
 // Echo windows shorter than that mean a burst was heard.
 static void calibrate(void)
 {
-    uint32_t widths[CALIB_SAMPLES];
-    uint8_t count = 0;
+    uint32_t longest_us = 0;
 
     wait_echo_quiet();
 
+    // Noise can only make a window shorter, so keep the longest one
     for (uint8_t i = 0; i < CALIB_SAMPLES; i++) {
         uint32_t width_us = measure_no_echo_window();
-        if (width_us >= CALIB_MIN_US) {
-            widths[count] = width_us;
-            count++;
+        if (width_us > longest_us) {
+            longest_us = width_us;
         }
     }
 
-    // Sort, then take the median
-    for (uint8_t i = 0; i < count; i++) {
-        for (uint8_t j = i + 1; j < count; j++) {
-            if (widths[j] < widths[i]) {
-                uint32_t temp = widths[i];
-                widths[i] = widths[j];
-                widths[j] = temp;
-            }
-        }
-    }
-
-    if (count > CALIB_SAMPLES / 2) {
-        no_echo_us = widths[count / 2] - CALIB_MARGIN_US;
+    if (longest_us >= CALIB_MIN_US) {
+        no_echo_us = longest_us - CALIB_MARGIN_US;
     } else {
         no_echo_us = DEFAULT_NO_ECHO_US;
-        log_printf("[RX] calibration failed (%u of %u windows valid), using %lu us\r\n",
-                   count, CALIB_SAMPLES, no_echo_us);
+        log_printf("[RX] calibration failed (longest window %lu us), using %lu us\r\n",
+                   longest_us, no_echo_us);
     }
 }
 
@@ -252,14 +242,14 @@ static void rx_task(void const *argument)
     uint32_t start_ms;
 
     for (;;) {
-        while (echo_is_high()) {
+        while (echo_is_high() || now_us() - last_edge_us < REARM_DELAY_US) {
             osDelay(1);
         }
 
         trigger();
         start_ms = HAL_GetTick();
 
-        while (echo_state == ECHO_WAIT_RISE && HAL_GetTick() - start_ms < RISE_TIMEOUT_MS) {
+        while (echo_state == ECHO_WAIT_RISE && HAL_GetTick() - start_ms <= RISE_TIMEOUT_MS) {
             osSignalWait(ECHO_SIGNAL, RISE_TIMEOUT_MS);
         }
         while (echo_state == ECHO_WAIT_FALL && HAL_GetTick() - start_ms < STALL_TIMEOUT_MS) {
@@ -270,7 +260,5 @@ static void rx_task(void const *argument)
             process_echo(rise_us, fall_us);
         }
         echo_state = ECHO_IDLE;
-
-        osDelay(REARM_DELAY_MS);
     }
 }

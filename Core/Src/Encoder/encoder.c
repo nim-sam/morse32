@@ -58,6 +58,7 @@ static void queue_symbols(morse_symbol_t *symbols, int count)
 {
     for (int i = 0; i < count; i++) {
         tx_send(symbols[i]);
+        log_symbol('T', symbols[i]);
     }
 }
 

@@ -1,4 +1,5 @@
 #include "Transmission/common.h"
+#include "cmsis_os.h"
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -51,4 +52,15 @@ void log_printf(const char *fmt, ...)
         length = sizeof(buffer) - 1;
     }
     HAL_UART_Transmit(&huart1, (uint8_t *)buffer, length, 100);
+}
+
+// TEMPORARY: prints e.g. "T." when a dot is queued, "R." when one is received
+// ('/' = NEXT_CHAR, '_' = SPACE)
+void log_symbol(char label, morse_symbol_t symbol)
+{
+    char text[4] = { label, ".-/_"[symbol], '\r', '\n' };
+
+    while (HAL_UART_Transmit(&huart1, (uint8_t *)text, 4, 100) == HAL_BUSY) {
+        osDelay(1);  // another task is printing
+    }
 }

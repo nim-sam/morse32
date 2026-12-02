@@ -23,7 +23,8 @@ The key presses are turned into four symbols (`morse_symbol_t` in
 Each symbol is sent as the time between two ultrasonic pulses. The end pulse of
 one symbol is also the start pulse of the next one, so a fast sequence costs one
 pulse per symbol. When the key is idle, the chain stops and the next symbol
-starts a new one. Accepted gaps are ±3 ms around each value.
+starts a new one: a sync pulse, a 228 ms break, then the start pulse. The sync
+pulse lines up the receiver so it's listening for the start pulse. Accepted gaps are ±3 ms around each value.
 
 The RX sensor is an HC-SR04 with its transmitter removed. After each trigger it
 raises Echo, and lowers it when it hears a burst (or after its own ~135 ms

@@ -24,5 +24,6 @@ void delay_us(uint32_t us);
 uint32_t now_us(void);  // 1 MHz counter from TIM2, started by common_init()
 void trig_pulse(GPIO_TypeDef *port, uint16_t pin);
 void log_printf(const char *fmt, ...);
+void log_symbol(char label, morse_symbol_t symbol);  // TEMPORARY, for debugging
 
 #endif

@@ -110,6 +110,7 @@ static void decoder_task(void const *argument)
             continue;
         }
 
+        log_symbol('R', event.value.v);
         c = decode(event.value.v);
         if (c == 0) {
             continue;

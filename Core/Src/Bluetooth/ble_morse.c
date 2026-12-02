@@ -29,7 +29,8 @@ static volatile uint8_t need_advertising;
 volatile int ble_morse_last_error;  // watch in the debugger
 
 static void ble_task(void const *argument);
-osThreadDef(ble_task, ble_task, osPriorityAboveNormal, 0, 512);
+// Below tx_task: it busy-waits on the module, which would make pulses late
+osThreadDef(ble_task, ble_task, osPriorityBelowNormal, 0, 512);
 
 // Letters wait here until a phone is connected and subscribed
 static volatile char char_queue[CHAR_QUEUE_SIZE];
