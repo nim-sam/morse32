@@ -1,4 +1,5 @@
 #include "Transmission/rx.h"
+#include "Transmission/tx.h"
 #include "Decoder/morse_decoder.h"
 #include "cmsis_os.h"
 
@@ -11,6 +12,7 @@
 #define REARM_DELAY_MS      2U       // let the sensor go idle before the next trigger
 #define RISE_TIMEOUT_MS     5U       // trigger was ignored if Echo hasn't risen by then
 #define STALL_TIMEOUT_MS    400U     // give up on an Echo that never falls
+#define TX_MATCH_US         3000U    // loopback: our own burst arrives within this long of the pulse
 #define MAX_DUPLICATES      2U       // more early bursts than this in a row means noise
 #define DEFAULT_NO_ECHO_US  134000U  // used if calibration fails
 
@@ -24,6 +26,8 @@
 #define GAP_MIN_US          ((DOT_PERIOD_MS - SYMBOL_TOLERANCE_MS) * 1000U)
 #define GAP_MAX_US          ((SPACE_PERIOD_MS + SYMBOL_TOLERANCE_MS) * 1000U)
 
+#define ECHO_SIGNAL         0x01     // sent to rx_task on every Echo edge
+
 typedef enum {
     ECHO_IDLE,
     ECHO_WAIT_RISE,
@@ -35,6 +39,7 @@ typedef enum {
 static volatile echo_state_t echo_state = ECHO_IDLE;
 static volatile uint32_t rise_us;
 static volatile uint32_t fall_us;
+static osThreadId rx_task_id = NULL;
 
 static uint32_t no_echo_us = DEFAULT_NO_ECHO_US;
 static uint32_t prev_burst_us;
@@ -55,7 +60,7 @@ static void trigger(void)
     trig_pulse(RX_TRIG_GPIO_Port, RX_TRIG_Pin);
 }
 
-// Records the time of each Echo edge
+// Records the edge time and wakes rx_task
 void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 {
     if (htim->Instance != TIM2 || htim->Channel != HAL_TIM_ACTIVE_CHANNEL_1) {
@@ -74,6 +79,10 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
             fall_us = time_us;
             echo_state = ECHO_DONE;
         }
+    }
+
+    if (rx_task_id != NULL) {
+        osSignalSet(rx_task_id, ECHO_SIGNAL);
     }
 }
 
@@ -165,7 +174,8 @@ void rx_init(void)
 
     calibrate();
 
-    if (osThreadCreate(osThread(rx_task), NULL) == NULL) {
+    rx_task_id = osThreadCreate(osThread(rx_task), NULL);
+    if (rx_task_id == NULL) {
         Error_Handler();
     }
 }
@@ -194,6 +204,11 @@ static void process_echo(uint32_t rise, uint32_t fall)
     }
     if (width_us >= no_echo_us) {
         return;  // sensor timed out, nothing heard
+    }
+
+    // Loopback: anything that doesn't follow one of our own pulses is noise
+    if (tx_running && fall - tx_last_pulse_us > TX_MATCH_US) {
+        return;
     }
 
     if (!has_prev_burst) {
@@ -230,7 +245,7 @@ static void process_echo(uint32_t rise, uint32_t fall)
     remember_burst(fall);
 }
 
-// Triggers the sensor, waits until the interrupt has recorded both Echo edges
+// Triggers the sensor, sleeps until the interrupt reports the Echo edges
 // (or a timeout), handles the result and triggers again.
 static void rx_task(void const *argument)
 {
@@ -245,10 +260,10 @@ static void rx_task(void const *argument)
         start_ms = HAL_GetTick();
 
         while (echo_state == ECHO_WAIT_RISE && HAL_GetTick() - start_ms < RISE_TIMEOUT_MS) {
-            osDelay(1);
+            osSignalWait(ECHO_SIGNAL, RISE_TIMEOUT_MS);
         }
         while (echo_state == ECHO_WAIT_FALL && HAL_GetTick() - start_ms < STALL_TIMEOUT_MS) {
-            osDelay(1);
+            osSignalWait(ECHO_SIGNAL, STALL_TIMEOUT_MS);
         }
 
         if (echo_state == ECHO_DONE) {

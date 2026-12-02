@@ -3,9 +3,10 @@
 
 #include "main.h"
 
-// Creates decoder_task, which turns received symbols into letters, sends each
-// letter over BLE and prints each word on USART1.
+// Creates the symbol queue and decoder_task. decoder_task waits for symbols,
+// turns them into letters, sends each letter over BLE and prints each word
+// on USART1.
 void morse_decoder_init(void);
-void morse_decoder_push(morse_symbol_t symbol);  // called by rx_task
+void morse_decoder_push(morse_symbol_t symbol);  // queues a symbol, doesn't block
 
 #endif
