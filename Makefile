@@ -134,11 +134,16 @@ MCU = $(CPU) -mthumb $(FPU) $(FLOAT-ABI)
 # AS defines
 AS_DEFS =
 
+# Device mode: RX_MODE, TX_MODE or LOOPBACK_MODE. Set by "make rx", "make tx"
+# and "make loopback".
+DEVICE_MODE = RX_MODE
+
 # C defines
 C_DEFS =  \
 -DUSE_HAL_DRIVER \
 -DSTM32L4S5xx \
--DARM_MATH_CM4
+-DARM_MATH_CM4 \
+-DDEVICE_MODE=$(DEVICE_MODE)
 
 
 # AS includes
@@ -193,6 +198,21 @@ all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET
 
 flash: all
 	STM32_Programmer_CLI -c port=SWD -w $(BUILD_DIR)/$(TARGET).elf -v -rst
+
+# Build for one device and flash it. main.c is the only file that uses
+# DEVICE_MODE, so it's the only one that has to be rebuilt.
+.PHONY: rx tx loopback
+rx:
+	rm -f $(BUILD_DIR)/main.o
+	$(MAKE) flash DEVICE_MODE=RX_MODE
+
+tx:
+	rm -f $(BUILD_DIR)/main.o
+	$(MAKE) flash DEVICE_MODE=TX_MODE
+
+loopback:
+	rm -f $(BUILD_DIR)/main.o
+	$(MAKE) flash DEVICE_MODE=LOOPBACK_MODE
 
 #######################################
 # build the application

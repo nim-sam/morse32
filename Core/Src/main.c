@@ -29,14 +29,14 @@
 #include "Decoder/morse_decoder.h"
 #include "Bluetooth/ble_morse.h"
 
-// Set to RX_MODE, TX_MODE or LOOPBACK_MODE, or from the build: -DDEVICE_MODE=TX_MODE
+// DEVICE_MODE is set by the Makefile: make rx, make tx or make loopback
 // LOOPBACK_MODE runs both sides on one board, for testing: wire both sensors
 // to it and point the TX sensor at the RX sensor.
 #define RX_MODE       0
 #define TX_MODE       1
 #define LOOPBACK_MODE 2
 #ifndef DEVICE_MODE
-#define DEVICE_MODE TX_MODE
+#error "Build with make rx, make tx or make loopback"
 #endif
 /* USER CODE END Includes */
 

@@ -32,15 +32,20 @@ timeout). The falling edge is the burst's arrival time.
 
 ## Build and flash
 
-Pick the board's role with `DEVICE_MODE` (defined in `Core/Src/main.c`):
+Plug in the board and run the command for its role. Each one builds the project
+and flashes it with `STM32_Programmer_CLI`:
 
 ```bash
-make C_DEFS="-DUSE_HAL_DRIVER -DSTM32L4S5xx -DARM_MATH_CM4 -DDEVICE_MODE=TX_MODE"
-make C_DEFS="-DUSE_HAL_DRIVER -DSTM32L4S5xx -DARM_MATH_CM4 -DDEVICE_MODE=RX_MODE"
-make C_DEFS="-DUSE_HAL_DRIVER -DSTM32L4S5xx -DARM_MATH_CM4 -DDEVICE_MODE=LOOPBACK_MODE"
+make rx         # RX board
+make tx         # TX board
+make loopback   # both sides on one board
 ```
 
-`make flash` (same `C_DEFS`) builds and flashes with `STM32_Programmer_CLI`.
+They set `DEVICE_MODE`, so nothing has to be changed in the code. Plain `make`
+and `make flash` use `RX_MODE`, but don't rebuild `main.c` if it was last built
+for another mode, so use the commands above.
+
+Connect only the board you want to flash.
 
 | Mode | Runs |
 |---|---|
@@ -185,10 +190,13 @@ CubeMX rewrites the Makefile. Check that these lines are still there:
 C_SOURCES += $(wildcard Core/Src/Transmission/*.c)
 C_SOURCES += $(wildcard Core/Src/Encoder/*.c)
 C_SOURCES += $(wildcard Core/Src/Bluetooth/*.c)
+DEVICE_MODE = RX_MODE                 # above C_DEFS
 -DARM_MATH_CM4                        # in C_DEFS
+-DDEVICE_MODE=$(DEVICE_MODE)          # in C_DEFS
 -IDrivers/CMSIS/DSP/Include           # in C_INCLUDES
 LIBS = -larm_cortexM4lf_math -lc -lm -lnosys
 LIBDIR = -LDrivers/CMSIS/DSP/Lib/GCC
+flash, rx, tx and loopback targets
 ```
 
 Settings in `morse32.ioc` the code depends on:
