@@ -1,178 +1,157 @@
-#include "Decoder/morse_decoder.h"
 #include "main.h"
+#include "Transmission/common.h"
+#include "Bluetooth/ble_morse.h"
+#include "cmsis_os.h"
+#include <stdbool.h>
 #include <string.h>
 
-// Stores the current sequence of dots and dashes.
-static char morseBuffer[MORSE_BUFFER_SIZE];
-static uint8_t morseIndex = 0;
+#define LETTER_MAX_LEN  8
+#define WORD_MAX_LEN    128
 
+#define SYMBOL_BUFFER_SIZE 32
 
-// Stores decoded ASCII characters.
-static char decodedBuffer[DECODED_BUFFER_SIZE];
-static uint8_t decodedHead = 0;
-static uint8_t decodedTail = 0;
+// Received symbols waiting to be decoded, protected by symbol_mutex
+static morse_symbol_t symbol_buffer[SYMBOL_BUFFER_SIZE];
+static uint8_t symbol_head = 0;
+static uint8_t symbol_count = 0;
 
+osMutexDef(symbol_mutex);
+static osMutexId symbol_mutex_id;
 
-// Convert Morse sequence to ASCII.
-static char MorseToASCII(const char *morse)
+static void decoder_task(void const *argument);
+osThreadDef(decoder_task, decoder_task, osPriorityNormal, 0, 512);
+
+// Dots and dashes of the letter being received, e.g. ".-"
+static char letter[LETTER_MAX_LEN];
+static uint8_t letter_len = 0;
+
+void morse_decoder_init(void)
 {
-    if (strcmp(morse, ".-") == 0)   return 'A';
-    if (strcmp(morse, "-...") == 0) return 'B';
-    if (strcmp(morse, "-.-.") == 0) return 'C';
-    if (strcmp(morse, "-..") == 0)  return 'D';
-    if (strcmp(morse, ".") == 0)    return 'E';
-    if (strcmp(morse, "..-.") == 0) return 'F';
-    if (strcmp(morse, "--.") == 0)  return 'G';
-    if (strcmp(morse, "....") == 0) return 'H';
-    if (strcmp(morse, "..") == 0)   return 'I';
-    if (strcmp(morse, ".---") == 0) return 'J';
-    if (strcmp(morse, "-.-") == 0)  return 'K';
-    if (strcmp(morse, ".-..") == 0) return 'L';
-    if (strcmp(morse, "--") == 0)   return 'M';
-    if (strcmp(morse, "-.") == 0)   return 'N';
-    if (strcmp(morse, "---") == 0)  return 'O';
-    if (strcmp(morse, ".--.") == 0) return 'P';
-    if (strcmp(morse, "--.-") == 0) return 'Q';
-    if (strcmp(morse, ".-.") == 0)  return 'R';
-    if (strcmp(morse, "...") == 0)  return 'S';
-    if (strcmp(morse, "-") == 0)    return 'T';
-    if (strcmp(morse, "..-") == 0)  return 'U';
-    if (strcmp(morse, "...-") == 0) return 'V';
-    if (strcmp(morse, ".--") == 0)  return 'W';
-    if (strcmp(morse, "-..-") == 0) return 'X';
-    if (strcmp(morse, "-.--") == 0) return 'Y';
-    if (strcmp(morse, "--..") == 0) return 'Z';
+    symbol_mutex_id = osMutexCreate(osMutex(symbol_mutex));
+    if (symbol_mutex_id == NULL) {
+        Error_Handler();
+    }
+    if (osThreadCreate(osThread(decoder_task), NULL) == NULL) {
+        Error_Handler();
+    }
+}
 
+void morse_decoder_push(morse_symbol_t symbol)
+{
+    osMutexWait(symbol_mutex_id, osWaitForever);
+    if (symbol_count < SYMBOL_BUFFER_SIZE) {
+        symbol_buffer[(symbol_head + symbol_count) % SYMBOL_BUFFER_SIZE] = symbol;
+        symbol_count++;
+    }
+    osMutexRelease(symbol_mutex_id);
+}
+
+// Takes the oldest symbol, returns false if there is none
+static bool take_symbol(morse_symbol_t *symbol)
+{
+    bool found = false;
+
+    osMutexWait(symbol_mutex_id, osWaitForever);
+    if (symbol_count > 0) {
+        *symbol = symbol_buffer[symbol_head];
+        symbol_head = (symbol_head + 1) % SYMBOL_BUFFER_SIZE;
+        symbol_count--;
+        found = true;
+    }
+    osMutexRelease(symbol_mutex_id);
+    return found;
+}
+
+static char morse_to_char(const char *code)
+{
+    if (strcmp(code, ".-") == 0)   return 'A';
+    if (strcmp(code, "-...") == 0) return 'B';
+    if (strcmp(code, "-.-.") == 0) return 'C';
+    if (strcmp(code, "-..") == 0)  return 'D';
+    if (strcmp(code, ".") == 0)    return 'E';
+    if (strcmp(code, "..-.") == 0) return 'F';
+    if (strcmp(code, "--.") == 0)  return 'G';
+    if (strcmp(code, "....") == 0) return 'H';
+    if (strcmp(code, "..") == 0)   return 'I';
+    if (strcmp(code, ".---") == 0) return 'J';
+    if (strcmp(code, "-.-") == 0)  return 'K';
+    if (strcmp(code, ".-..") == 0) return 'L';
+    if (strcmp(code, "--") == 0)   return 'M';
+    if (strcmp(code, "-.") == 0)   return 'N';
+    if (strcmp(code, "---") == 0)  return 'O';
+    if (strcmp(code, ".--.") == 0) return 'P';
+    if (strcmp(code, "--.-") == 0) return 'Q';
+    if (strcmp(code, ".-.") == 0)  return 'R';
+    if (strcmp(code, "...") == 0)  return 'S';
+    if (strcmp(code, "-") == 0)    return 'T';
+    if (strcmp(code, "..-") == 0)  return 'U';
+    if (strcmp(code, "...-") == 0) return 'V';
+    if (strcmp(code, ".--") == 0)  return 'W';
+    if (strcmp(code, "-..-") == 0) return 'X';
+    if (strcmp(code, "-.--") == 0) return 'Y';
+    if (strcmp(code, "--..") == 0) return 'Z';
     return '?';
 }
 
-
-// Check whether the decoded-character buffer is full.
-static bool DecodedBuffer_IsFull(void)
+// Returns the finished character, or 0 if the letter isn't finished yet
+static char decode(morse_symbol_t symbol)
 {
-    uint8_t next = (decodedHead + 1) % DECODED_BUFFER_SIZE;
+    char c = 0;
 
-    return (next == decodedTail);
+    if (symbol == DOT || symbol == DASH) {
+        // Extra marks beyond the longest letter are dropped; the letter
+        // then decodes as '?'
+        if (letter_len < LETTER_MAX_LEN - 1) {
+            if (symbol == DOT) {
+                letter[letter_len] = '.';
+            } else {
+                letter[letter_len] = '-';
+            }
+            letter_len++;
+        }
+        return 0;
+    }
+
+    if (symbol == NEXT_CHAR) {
+        letter[letter_len] = '\0';
+        c = morse_to_char(letter);
+    } else if (symbol == SPACE) {
+        c = ' ';
+    }
+    letter_len = 0;
+    memset(letter, 0, sizeof(letter));
+    return c;
 }
 
-
-// put a decoded ASCII char into decoded buffer
-static bool DecodedBuffer_Push(char character)
+static void decoder_task(void const *argument)
 {
-    if (DecodedBuffer_IsFull())
-        return false;
+    morse_symbol_t symbol;
+    char c;
+    char word[WORD_MAX_LEN];
+    uint8_t word_len = 0;
 
-    decodedBuffer[decodedHead] = character;
-    decodedHead = (decodedHead + 1) % DECODED_BUFFER_SIZE;
-
-    return true;
-}
-
-//Initialize both buffers
-void MorseDecoder_Init(void)
-{
-    morseIndex = 0;
-    memset(morseBuffer, 0, sizeof(morseBuffer));
-
-    decodedHead = 0;
-    decodedTail = 0;
-    memset(decodedBuffer, 0, sizeof(decodedBuffer));
-}
-
-//process the morse token when a new morse token came
-bool ProcessMorseToken(uint8_t token)
-{
-    if (token == DOT)
-    {
-        if (morseIndex < MORSE_BUFFER_SIZE - 1)
-        {
-            morseBuffer[morseIndex++] = '.';
-            return true;
+    for (;;) {
+        if (!take_symbol(&symbol)) {
+            osDelay(1);
+            continue;
         }
 
-        // Sequence is too long.
-        return false;
-    }
-
-    else if (token == DASH)
-    {
-        if (morseIndex < MORSE_BUFFER_SIZE - 1)
-        {
-            morseBuffer[morseIndex++] = '-';
-            return true;
+        c = decode(symbol);
+        if (c == 0) {
+            continue;
         }
 
-        // Sequence is too long.
-        return false;
+        ble_morse_send_char(c);
+
+        if (c != ' ') {
+            if (word_len < WORD_MAX_LEN - 1) {
+                word[word_len] = c;
+                word_len++;
+            }
+        } else if (word_len > 0) {
+            HAL_UART_Transmit(&huart1, (uint8_t *)word, word_len, HAL_MAX_DELAY);
+            HAL_UART_Transmit(&huart1, (uint8_t *)"\r\n", 2, HAL_MAX_DELAY);
+            word_len = 0;
+        }
     }
-
-    else if (token == NEXT_CHAR)
-    {
-        morseBuffer[morseIndex] = '\0';
-
-        char result = MorseToASCII(morseBuffer);
-
-        // Do not discard the character if the output buffer is full.
-        if (!DecodedBuffer_Push(result))
-            return false;
-
-        // Character successfully decoded and stored.
-        morseIndex = 0;
-        memset(morseBuffer, 0, sizeof(morseBuffer));
-
-        return true;
-    }
-
-    else if (token == SPACE)
-    {
-        // Do not discard the space if the output buffer is full.
-        if (!DecodedBuffer_Push(' '))
-            return false;
-
-        morseIndex = 0;
-        memset(morseBuffer, 0, sizeof(morseBuffer));
-
-        return true;
-    }
-
-    return false;
-}
-
-
-// Retrieve one decoded character.
-bool MorseDecoder_ReadChar(char *character)
-{
-    if (character == NULL)
-        return false;
-
-    if (MorseDecoder_OutputIsEmpty())
-        return false;
-
-    *character = decodedBuffer[decodedTail];
-    decodedTail = (decodedTail + 1) % DECODED_BUFFER_SIZE;
-
-    return true;
-}
-
-//check if decoded buffer contains any character
-bool MorseDecoder_OutputIsEmpty(void)
-{
-    return (decodedHead == decodedTail);
-}
-
-//check the number of decoded characters waiting to be retrieved
-uint8_t MorseDecoder_OutputCount(void)
-{
-    if (decodedHead >= decodedTail)
-        return decodedHead - decodedTail;
-
-    return DECODED_BUFFER_SIZE - decodedTail + decodedHead;
-}
-
-////Clear the decoded character buffer
-void MorseDecoder_ClearOutput(void)
-{
-    decodedHead = 0;
-    decodedTail = 0;
-    memset(decodedBuffer, 0, sizeof(decodedBuffer));
 }

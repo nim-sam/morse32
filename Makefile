@@ -40,7 +40,6 @@ BUILD_DIR = build
 C_SOURCES =  \
 Core/Src/main.c \
 Core/Src/Decoder/morse_decoder.c \
-Core/Src/Decoder/morse_queue.c \
 Core/Src/stm32l4xx_it.c \
 Core/Src/stm32l4xx_hal_msp.c \
 Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal.c \
@@ -86,7 +85,6 @@ Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_spi_ex.c
 C_SOURCES += $(wildcard Core/Src/Transmission/*.c)
 C_SOURCES += $(wildcard Core/Src/Encoder/*.c)
 C_SOURCES += $(wildcard Core/Src/Bluetooth/*.c)
-CFLAGS += -DBLE_MORSE_USE_FREERTOS
 
 # ASM sources
 ASM_SOURCES =  \

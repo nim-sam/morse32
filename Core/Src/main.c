@@ -22,23 +22,21 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "Bluetooth/ble_morse.h"
-#include "Encoder/encoder_tasks.h"
-#include "Decoder/morse_queue.h"
-#include "Decoder/morse_decoder.h"
-
 #include "Transmission/common.h"
 #include "Transmission/tx.h"
 #include "Transmission/rx.h"
+#include "Encoder/encoder.h"
+#include "Decoder/morse_decoder.h"
+#include "Bluetooth/ble_morse.h"
 
-/* Device mode: set DEVICE_MODE to RX_MODE or TX_MODE.
- * RX_MODE: runs the listening task (receives and decodes symbols).
- * TX_MODE: runs the encoding tasks (Morse key -> symbols).
- * Can also be set from the build, e.g. -DDEVICE_MODE=TX_MODE. */
-#define RX_MODE 0
-#define TX_MODE 1
+// Set to RX_MODE, TX_MODE or LOOPBACK_MODE, or from the build: -DDEVICE_MODE=TX_MODE
+// LOOPBACK_MODE runs both sides on one board, for testing: wire both sensors
+// to it and point the TX sensor at the RX sensor.
+#define RX_MODE       0
+#define TX_MODE       1
+#define LOOPBACK_MODE 2
 #ifndef DEVICE_MODE
-#define DEVICE_MODE RX_MODE
+#define DEVICE_MODE LOOPBACK_MODE
 #endif
 /* USER CODE END Includes */
 
@@ -49,9 +47,6 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* While a TX wait has more than this left, the task sleeps 1 tick (<= 1 ms)
- * so other tasks run. The last stretch is busy-waited so pulses stay exact. */
-#define TX_YIELD_GUARD_US  3000U
 
 /* USER CODE END PD */
 
@@ -72,10 +67,7 @@ TIM_HandleTypeDef htim7;
 UART_HandleTypeDef huart1;
 
 osThreadId defaultTaskHandle;
-osThreadId UART_printHandle;
 /* USER CODE BEGIN PV */
-/* Received Morse tokens waiting for the decoder (Core/Src/Decoder/). */
-MorseQueue morseQueue;
 
 /* USER CODE END PV */
 
@@ -89,7 +81,6 @@ static void MX_DAC1_Init(void);
 static void MX_TIM7_Init(void);
 static void MX_SPI3_Init(void);
 void StartDefaultTask(void const * argument);
-void StartTask02(void const * argument);
 
 /* USER CODE BEGIN PFP */
 
@@ -97,37 +88,6 @@ void StartTask02(void const * argument);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#if DEVICE_MODE == TX_MODE
-/* Sleep instead of busy-waiting while a TX pulse is still far away, so the
- * encoder tasks get CPU time. Overrides the weak no-op in tx.c. */
-void tx_wait_hook(uint32_t remaining_us)
-{
-  if (remaining_us > TX_YIELD_GUARD_US && osKernelRunning()) {
-    osDelay(1);
-  }
-}
-#endif
-
-#if DEVICE_MODE == RX_MODE
-/* RX board: keep the receiver serviced and hand every decoded symbol to the
- * decoder queue. UART_print prints the decoded text. */
-static void RxListenTask(void const *argument)
-{
-  (void)argument;
-  rx_decoded_t d;
-
-  for (;;) {
-    rx_listening_task();
-    rx_debug_flush();       // empty unless RX_DEBUG > 0
-    while (rx_get_decoded(&d)) {
-      (void)MorseQueue_Push(&morseQueue, (uint8_t)d.symbol);
-    }
-    osDelay(1);
-  }
-}
-
-osThreadDef(rxListen, RxListenTask, osPriorityAboveNormal, 0, 512);
-#endif
 
 /* USER CODE END 0 */
 
@@ -167,12 +127,25 @@ int main(void)
   MX_TIM7_Init();
   MX_SPI3_Init();
   /* USER CODE BEGIN 2 */
-  MorseDecoder_Init();
-  MorseQueue_Init(&morseQueue);
+  common_init();
 
-  common_init();      // DWT cycle counter for delay_us()
-  rx_init();          // starts TIM2 input capture (must come before tx_init)
+  // Each init creates the subsystem's tasks
+#if DEVICE_MODE == RX_MODE
+  rx_init();  // must come first, see rx.h
+  morse_decoder_init();
+  ble_morse_init();
+#elif DEVICE_MODE == TX_MODE
   tx_init();
+  encoder_init();
+#elif DEVICE_MODE == LOOPBACK_MODE
+  rx_init();  // must come first, and calibrates while TX is still silent
+  morse_decoder_init();
+  ble_morse_init();
+  tx_init();
+  encoder_init();
+#else
+#error "DEVICE_MODE must be RX_MODE, TX_MODE or LOOPBACK_MODE"
+#endif
 
   /* USER CODE END 2 */
 
@@ -197,31 +170,8 @@ int main(void)
   osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 128);
   defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
 
-  /* definition and creation of UART_print */
-  osThreadDef(UART_print, StartTask02, osPriorityHigh, 0, 512);
-  UART_printHandle = osThreadCreate(osThread(UART_print), NULL);
-
   /* USER CODE BEGIN RTOS_THREADS */
-#if DEVICE_MODE == RX_MODE
-  /* RX board: listening task (see RxListenTask). */
-  if (osThreadCreate(osThread(rxListen), NULL) == NULL) {
-    Error_Handler();
-  }
-
-  /* BLE output (Core/Src/Bluetooth/, docs/ble/README.md): the only task that
-   * touches SPI3 and the BLE module. Decoded letters reach it through
-   * BLE_Morse_SendLetter() in StartTask02. */
-  osThreadDef(bleTask, BLE_Morse_Task, osPriorityAboveNormal, 0, 512);
-  if (osThreadCreate(osThread(bleTask), NULL) == NULL) {
-    Error_Handler();
-  }
-#elif DEVICE_MODE == TX_MODE
-  /* TX board: encoding subsystem. Creates KeyTask, AudioTask and TxTask
-   * plus their queues, and starts the speaker hardware (Core/Src/Encoder/). */
-  Encoder_Init();
-#else
-#error "DEVICE_MODE must be RX_MODE or TX_MODE"
-#endif
+  /* add threads, ... */
   /* USER CODE END RTOS_THREADS */
 
   /* Start scheduler */
@@ -646,16 +596,9 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-/**
-  * @brief  EXTI callback, shared by every GPIO interrupt in the project.
-  * @note   Interrupt context: it only forwards the edge to the encoder.
-  *         TEMPORARY: the Morse key is the blue user button (PC13). To move
-  *         it, put the CubeMX user label MORSE_KEY on the new pin (GPIO_EXTIx,
-  *         both edges, pull-up, NVIC priority 5); no encoder code changes.
-  */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
-  Encoder_EXTI_Callback(GPIO_Pin);
+  encoder_key_isr(GPIO_Pin);
 }
 /* USER CODE END 4 */
 
@@ -675,64 +618,6 @@ void StartDefaultTask(void const * argument)
     osDelay(1);
   }
   /* USER CODE END 5 */
-}
-
-/* USER CODE BEGIN Header_StartTask02 */
-/**
-* @brief Function implementing the UART_print thread.
-* @param argument: Not used
-* @retval None
-*/
-/* USER CODE END Header_StartTask02 */
-void StartTask02(void const * argument)
-{
-  /* USER CODE BEGIN StartTask02 */
-    char decodedChar;
-    char wordBuffer[DECODED_BUFFER_SIZE];
-    uint8_t wordIndex = 0;
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-    if (MorseDecoder_ReadChar(&decodedChar))
-    {
-        BLE_Morse_SendLetter(decodedChar);   /* queued; sent once a phone subscribes */
-
-        if (decodedChar == ' ')
-        {
-            /* End of the test word: write decoded output over USART1. */
-            if (wordIndex > 0)
-            {
-                if (HAL_UART_Transmit(&huart1,
-                                      (uint8_t *)wordBuffer,
-                                      wordIndex,
-                                      HAL_MAX_DELAY) != HAL_OK)
-                {
-                  Error_Handler();
-                }
-
-                if (HAL_UART_Transmit(&huart1,
-                                      (uint8_t *)"\r\n",
-                                      2,
-                                      HAL_MAX_DELAY) != HAL_OK)
-                {
-                  Error_Handler();
-                }
-
-                wordIndex = 0;
-            }
-        }
-        else
-        {
-            /* Add a decoded character to the current test word. */
-            if (wordIndex < sizeof(wordBuffer) - 1)
-            {
-                wordBuffer[wordIndex++] = decodedChar;
-            }
-        }
-    }
-  }
-  /* USER CODE END StartTask02 */
 }
 
 /**

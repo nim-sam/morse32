@@ -1,89 +1,135 @@
 #include "Transmission/tx.h"
-#include "Transmission/common.h"
-#include "Transmission/rx.h"
+#include "cmsis_os.h"
 #include <stdbool.h>
 
-static uint32_t s_last_trig_us;
-static bool     s_have_last;
-static uint32_t s_violations;
+#define TX_BUFFER_SIZE 64
 
-void tx_init(void) {
+// Symbols waiting to be sent, protected by tx_mutex
+static morse_symbol_t tx_buffer[TX_BUFFER_SIZE];
+static uint8_t tx_head = 0;
+static uint8_t tx_count = 0;
+
+osMutexDef(tx_mutex);
+static osMutexId tx_mutex_id;
+
+static void tx_task(void const *argument);
+osThreadDef(tx_task, tx_task, osPriorityNormal, 0, 256);
+
+static uint32_t last_pulse_us;
+static bool pulse_sent = false;
+
+void tx_init(void)
+{
     HAL_GPIO_WritePin(TX_TRIG_GPIO_Port, TX_TRIG_Pin, GPIO_PIN_RESET);
-    s_have_last = false;
-    s_violations = 0;
-}
+    pulse_sent = false;
 
-/* Fire one Trig pulse and record when it happened. Returns the timestamp. */
-static uint32_t fire(void)
-{
-    uint32_t t = now_us();
-    g_last_tx_trig_us = t;
-    g_tx_trig_count++;
-    s_last_trig_us = t;
-    s_have_last = true;
-    trig_pulse(TX_TRIG_GPIO_Port, TX_TRIG_Pin);
-    return t;
-}
-
-void tx_send_pulse(void) {
-    (void)fire();
-}
-
-/* Default wait hook: do nothing (bare-metal busy-wait). An RTOS build
- * overrides it to sleep while plenty of time is left; see tx.h. */
-__attribute__((weak)) void tx_wait_hook(uint32_t remaining_us)
-{
-    (void)remaining_us;
-}
-
-/* Wait until now_us() reaches target while keeping the RX side serviced.
- * rx_listening_task() must NOT print or block here, or the pulse slips.
- * Only use for targets less than ~35 min ahead. */
-static void wait_until_us(uint32_t target)
-{
-    int32_t remaining;
-    while ((remaining = (int32_t)(target - now_us())) > 0) {
-        rx_listening_task();
-        tx_wait_hook((uint32_t)remaining);
+    tx_mutex_id = osMutexCreate(osMutex(tx_mutex));
+    if (tx_mutex_id == NULL) {
+        Error_Handler();
+    }
+    if (osThreadCreate(osThread(tx_task), NULL) == NULL) {
+        Error_Handler();
     }
 }
 
-static uint32_t width_ms(US_SYMBOL symbol)
+void tx_send(morse_symbol_t symbol)
+{
+    osMutexWait(tx_mutex_id, osWaitForever);
+    if (tx_count < TX_BUFFER_SIZE) {
+        tx_buffer[(tx_head + tx_count) % TX_BUFFER_SIZE] = symbol;
+        tx_count++;
+    }
+    osMutexRelease(tx_mutex_id);
+}
+
+// Takes the oldest symbol, returns false if there is none
+static bool take_symbol(morse_symbol_t *symbol)
+{
+    bool found = false;
+
+    osMutexWait(tx_mutex_id, osWaitForever);
+    if (tx_count > 0) {
+        *symbol = tx_buffer[tx_head];
+        tx_head = (tx_head + 1) % TX_BUFFER_SIZE;
+        tx_count--;
+        found = true;
+    }
+    osMutexRelease(tx_mutex_id);
+    return found;
+}
+
+static void send_pulse(void)
+{
+    last_pulse_us = now_us();
+    pulse_sent = true;
+    trig_pulse(TX_TRIG_GPIO_Port, TX_TRIG_Pin);
+}
+
+// Sleeps while the target is far away so other tasks can run, then
+// busy-waits the last few ms so the pulse is on time.
+static void wait_until_us(uint32_t target_us)
+{
+    int32_t remaining_us = (int32_t)(target_us - now_us());
+    while (remaining_us > 0) {
+        if (remaining_us > TX_SLEEP_GUARD_US) {
+            osDelay(1);
+        }
+        remaining_us = (int32_t)(target_us - now_us());
+    }
+}
+
+static uint32_t symbol_period_ms(morse_symbol_t symbol)
 {
     switch (symbol) {
-        case DOT:       return DOT_WIDTH;
-        case DASH:      return DASH_WIDTH;
-        case NEXT_CHAR: return NEXT_CHAR_WIDTH;
-        case SPACE:     return SPACE_WIDTH;
+        case DOT:       return DOT_PERIOD_MS;
+        case DASH:      return DASH_PERIOD_MS;
+        case NEXT_CHAR: return NEXT_CHAR_PERIOD_MS;
+        case SPACE:     return SPACE_PERIOD_MS;
         default:        return 0;
     }
 }
 
-uint32_t tx_send_symbol(US_SYMBOL symbol) {
-    uint32_t w_us = width_ms(symbol) * 1000U;
-    if (w_us == 0) return s_last_trig_us;
-
-    /* Unsigned elapsed time is safe across the TIM2 wrap. */
-    uint32_t elapsed = s_have_last ? (now_us() - s_last_trig_us) : UINT32_MAX;
+// A symbol is the time between two pulses. The end pulse of one symbol is
+// also the start pulse of the next one, as long as the next symbol comes in
+// time. Otherwise a new chain is started.
+static void send_symbol(morse_symbol_t symbol)
+{
+    uint32_t period_us = symbol_period_ms(symbol) * 1000U;
     uint32_t break_us = TX_CHAIN_BREAK_MS * 1000U;
+    uint32_t elapsed_us;
 
-    if (elapsed > w_us - TX_LATE_MARGIN_US) {
-        /* Can't continue the chain on time. */
-        if (elapsed < break_us) {
-            /* Called too late: the period already exceeds this symbol.
-             * Let the gap grow past the break length so RX resyncs
-             * instead of decoding a wrong symbol, then restart. */
-            s_violations++;
-            wait_until_us(s_last_trig_us + break_us);
-        }
-        (void)fire();                       /* start pulse */
+    if (period_us == 0) {
+        return;
     }
 
-    wait_until_us(s_last_trig_us + w_us);   /* start-to-start = width */
-    return fire();                          /* end pulse = next symbol's start */
+    if (pulse_sent) {
+        elapsed_us = now_us() - last_pulse_us;
+    } else {
+        elapsed_us = UINT32_MAX;
+    }
+
+    if (elapsed_us > period_us - TX_LATE_MARGIN_US) {
+        // Too late to continue the chain. Wait until the gap is long enough
+        // that the receiver won't decode it as a symbol, then start over.
+        if (elapsed_us < break_us) {
+            wait_until_us(last_pulse_us + break_us);
+        }
+        send_pulse();
+    }
+
+    wait_until_us(last_pulse_us + period_us);
+    send_pulse();
 }
 
-uint32_t tx_violation_count(void)
+static void tx_task(void const *argument)
 {
-    return s_violations;
+    morse_symbol_t symbol;
+
+    for (;;) {
+        if (take_symbol(&symbol)) {
+            send_symbol(symbol);
+        } else {
+            osDelay(1);
+        }
+    }
 }
