@@ -28,6 +28,7 @@ static uint8_t key_is_down(void)
     return HAL_GPIO_ReadPin(MORSE_KEY_GPIO_Port, MORSE_KEY_Pin) == GPIO_PIN_RESET;
 }
 
+// initializes our speaker as well as RTOS
 void encoder_init(void)
 {
     morse_audio_init();
@@ -39,22 +40,27 @@ void encoder_init(void)
 }
 
 // Keeps the time of the first edge, the others are contact bounce
+// this interrupt keeps track of the time that the edge was detected in order to account for debouncing.
 void encoder_key_isr(uint16_t gpio_pin)
 {
     if (gpio_pin == MORSE_KEY_Pin && !key_edge_pending) {
         key_edge_ms = HAL_GetTick();
+        // alerts subsystem that there is a key edge that needs to be handled
         key_edge_pending = 1;
     }
 }
 
+// used to send encoded info to the transmission subsystem (TX US sensor)
 static void send_symbols(morse_symbol_t *symbols, int count)
 {
+    // buffer is sent 
     for (int i = 0; i < count; i++) {
         tx_send(symbols[i]);
         log_symbol('T', symbols[i]);
     }
 }
 
+// key task that handles handing off encoded symbols to TX sensor, and 
 static void key_task(void const *argument)
 {
     morse_encoder_t encoder;
@@ -81,11 +87,13 @@ static void key_task(void const *argument)
         osDelay(DEBOUNCE_MS);
         key_edge_pending = 0;
         level = key_is_down();
+        // checks if the previous button state is the same, if so, it may be debouncing error and so not used.
         if (level == key_down) {
             continue;
         }
         key_down = level;
 
+        // if the key edge was not a debouncing error, register input
         if (key_down) {
             tone_requested = 1;
             count = morse_encoder_on_press(&encoder, edge_ms, symbols);
@@ -103,11 +111,13 @@ static void audio_task(void const *argument)
 
     for (;;) {
         osDelay(1);
+        // toggles the sound of the speaker if it changes.
         if (tone_requested == tone_on) {
             continue;
         }
         tone_on = !tone_on;
 
+        // the audio task also handles the LED pin on our board that lights up when the button is pressed.
         if (tone_on) {
             morse_audio_tone_on();
             HAL_GPIO_WritePin(LED_GREEN_GPIO_Port, LED_GREEN_Pin, GPIO_PIN_SET);
